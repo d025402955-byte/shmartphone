@@ -252,7 +252,8 @@ def apply_transactions(cfg, con, rows, log=print):
             if str(tx.get('KevaId') or '').strip():  # a deposit paid by card saves the card too (one-payment order)
                 store.set_keva(con, dep, str(tx.get('KevaId')).strip())
             if store.add_credit(con, dep, round(amount * 100), source='nedarim', amount=amount,
-                                confirm=str(tx.get('Confirmation')), transaction_id=str(tid)) is not None:
+                                confirm=str(tx.get('Confirmation')), transaction_id=str(tid),
+                                keva_id=tx.get('KevaId')) is not None:
                 applied += 1
                 log('DEPOSIT', dep, amount, flush=True)
             continue

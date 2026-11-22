@@ -948,6 +948,25 @@ class PaymentTests(Base):
         p = self.con.execute('SELECT * FROM payments').fetchone()
         self.assertEqual((p['pending'], p['transaction_id']), (0, '700'))
 
+    def test_phone_confirm_holding_the_order_id_is_not_extended_twice(self):
+        with self.con:
+            sid = store.create_subscriber(self.con, main_phone='0521234567', plan='trial', status='trial',
+                                          expires='2026-10-01')
+            self.con.execute('UPDATE subscribers SET trial_renewed=1 WHERE id=?', (sid,))
+        self.go()
+        self.go(pplan='1')
+        self.go(payment='OK', CONFIRM_payment='2615976')  # the card module returned the standing-order id
+        self.assertEqual(self.sub()['expires'], '2026-11-23')
+        with self.con:
+            self.con.execute('UPDATE payments SET created=?', (time.mktime(DAY.timetuple()) + 3600,))
+        rows = [{'TransactionId': '83184181', 'Amount': '8.9', 'Confirmation': '0470203', 'Groupe': f'תרומה {sid}',
+                 'KevaId': '2615976', 'TransactionTime': DAY.strftime('%d/%m/%Y 22:28')}]
+        with self.con:
+            self.assertEqual(nedarim.apply_transactions(self.cfg, self.con, rows, log=lambda *a, **k: None)[1], 0)
+        self.assertEqual(self.sub()['expires'], '2026-11-23')  # not a second month
+        p = self.con.execute('SELECT * FROM payments').fetchall()
+        self.assertEqual([(x['transaction_id'], x['confirm'].strip()) for x in p], [('83184181', '0470203')])
+
     def test_unconfirmed_payment_is_undone(self):
         with self.con:
             sid = store.create_subscriber(self.con, main_phone='0521234567', plan='trial', status='trial',

@@ -357,11 +357,8 @@ def record_payment(con, sid, *, source, months, amount, confirm=None, transactio
         # The phone result sometimes comes without CONFIRM_payment (seen with standing orders): the Nedarim
         # charge is then matched to that phone payment by subscriber, amount and date, never extended twice.
         day_ts = time.mktime(day.timetuple())
-        row = con.execute("SELECT * FROM payments WHERE subscriber_id=? AND source='phone' AND plan!='deposit' "
-                          "AND COALESCE(pending,0)!=2 "
-                          "AND transaction_id IS NULL "
-                          "AND COALESCE(confirm,'')='' AND ABS(amount-?)<0.01 AND created BETWEEN ? AND ? "
-                          "ORDER BY id LIMIT 1", (sid, amount, day_ts - 2 * 86400, day_ts + 3 * 86400)).fetchone()
+        # Since 11/2026 the card module may instead return the standing-order id as CONFIRM_payment: a match too.
+        row = _phone_match(con, sid, amount, keva_id, False, day_ts - 2 * 86400, day_ts + 3 * 86400)
         if row:
             con.execute('UPDATE payments SET confirm=?, transaction_id=?, keva_id=COALESCE(keva_id,?) WHERE id=?',
                         (confirm, transaction_id, keva_id, row['id']))
@@ -388,7 +385,18 @@ def balance(sub):
     return int(sub['balance'] or 0) if 'balance' in sub.keys() else 0
 
 
-def add_credit(con, sid, agorot, *, source, amount, confirm=None, transaction_id=None, note=''):
+def _phone_match(con, sid, amount, keva_id, deposit, start, end):
+    """The phone payment a Nedarim charge belongs to: same subscriber and amount, not yet linked, and its
+    CONFIRM_payment empty or equal to the charge's standing-order id (the card module returns either)."""
+    keva = str(keva_id or '').strip().lstrip('-') or '-'
+    return con.execute("SELECT * FROM payments WHERE subscriber_id=? AND source='phone' AND "
+                       + ("plan='deposit'" if deposit else "plan!='deposit'") +
+                       " AND COALESCE(pending,0)!=2 AND transaction_id IS NULL "
+                       "AND (COALESCE(confirm,'')='' OR TRIM(confirm)=?) AND ABS(amount-?)<0.01 "
+                       "AND created BETWEEN ? AND ? ORDER BY id LIMIT 1", (sid, keva, amount, start, end)).fetchone()
+
+
+def add_credit(con, sid, agorot, *, source, amount, confirm=None, transaction_id=None, note='', keva_id=None):
     """Add to a subscriber's deposit and switch them to the prepaid plan.
 
     Idempotent per transaction / confirmation (phone result + Nedarim sync). Returns the new balance or None."""
@@ -405,11 +413,7 @@ def add_credit(con, sid, agorot, *, source, amount, confirm=None, transaction_id
         # The phone result may come without CONFIRM_payment (a one-payment standing order does that): the
         # Nedarim charge is then this phone deposit, matched by subscriber, amount and time, never credited twice.
         now = time.time()
-        row = con.execute("SELECT * FROM payments WHERE subscriber_id=? AND source='phone' AND plan='deposit' "
-                          "AND COALESCE(pending,0)!=2 "
-                          "AND transaction_id IS NULL AND COALESCE(confirm,'')='' AND ABS(amount-?)<0.01 "
-                          "AND created BETWEEN ? AND ? ORDER BY id LIMIT 1",
-                          (sid, amount, now - 3 * 86400, now + 3600)).fetchone()
+        row = _phone_match(con, sid, amount, keva_id, True, now - 3 * 86400, now + 3600)
         if row:
             con.execute('UPDATE payments SET confirm=?, transaction_id=? WHERE id=?',
                         (confirm, transaction_id, row['id']))
