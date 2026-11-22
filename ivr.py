@@ -119,7 +119,8 @@ TEXTS = {
     'rc_no_balance': 'החיוג לטלפון שבחדר עולה כשקל, ומחויב מהפיקדון. אין מספיק יתרה בפיקדון. '
                      'לטעינת פיקדון התקשרו מהטלפון הרשום, הקישו 4, אחר כך 5, ואחר כך 3.',
     'vm_none': 'אין הודעות.',
-    'owner_menu': 'לשמיעת ההודעות הקישו 1. לסיכום של 24 השעות האחרונות הקישו 2. לסיום הקישו 0.',
+    'owner_menu': 'לשמיעת ההודעות הקישו 1. לסיכום של 24 השעות האחרונות הקישו 2. '
+                  'למעבר לשלוחה 9 בטכנוליין הקישו 3. לסיום הקישו 0.',
     'vm_intro': 'יש {n} הודעות, מתוכן {new} חדשות. מתחילים מהחדשה ביותר. '
                 'בכל רגע: לבאה הקישו 3, לקודמת 1, לשמיעה חוזרת 2, לפרטי ההודעה 5, למחיקה 7, '
                 'לחיוג למשאיר ההודעה 8, לסיום 0.',
@@ -1386,6 +1387,10 @@ class Call:
         if key == '2':
             import report
             return self.owner_menu(' '.join(report.spoken_summary(self.con, self.now)))
+        box = self.cfg.get('owner_box_extension') or self.cfg.get('messages_copy_folder')
+        if key == '3' and box:  # Technoline's own voicemail box (extension 9)
+            self.save(None)
+            return [{'type': 'goTo', 'goTo': str(box)}]
         self.save(None)
         return hangup(self.cfg, t(self.cfg, 'goodbye'))
 

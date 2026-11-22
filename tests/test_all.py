@@ -2004,6 +2004,10 @@ class VoicemailTests(Base):
                      'מנויים פעילים: 2', 'כרגע מנוטרים 1 חדרים'):
             self.assertIn(part, text)
         self.assertEqual(r[0]['name'], 'own')  # then the owner's menu again
+        self.cfg['messages_copy_folder'] = '12101'
+        with self.con:  # 3: on to Technoline's own extension 9
+            r = call(menu='0', own='3')
+        self.assertEqual(r, [{'type': 'goTo', 'goTo': '12101'}])
         with self.con:  # another number: no summary
             r = ivr.handle(self.cfg, self.con, {**owner, 'PBXphone': '0544444444', 'PBXcallId': 'o4', 'menu': '0',
                                                 'own': '2'}, DAY, 'menu')[0]
