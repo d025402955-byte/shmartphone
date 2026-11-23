@@ -25,6 +25,8 @@ import json
 import re
 import secrets
 import time
+import urllib.parse
+import urllib.request
 
 import nedarim
 import niqqud
@@ -120,7 +122,7 @@ TEXTS = {
                      'לטעינת פיקדון התקשרו מהטלפון הרשום, הקישו 4, אחר כך 5, ואחר כך 3.',
     'vm_none': 'אין הודעות.',
     'owner_menu': 'לשמיעת ההודעות הקישו 1. לסיכום של 24 השעות האחרונות הקישו 2. '
-                  'למעבר לשלוחה 12 בטכנוליין הקישו 3. לסיום הקישו 0.',
+                  'למעבר לתפריט שמרטף הקישו 3. לסיום הקישו 0.',
     'vm_intro': 'יש {n} הודעות, מתוכן {new} חדשות. מתחילים מהחדשה ביותר. '
                 'בכל רגע: לבאה הקישו 3, לקודמת 1, לשמיעה חוזרת 2, לפרטי ההודעה 5, למחיקה 7, '
                 'לחיוג למשאיר ההודעה 8, לסיום 0.',
@@ -435,6 +437,11 @@ class Call:
     def run(self, mode):
         self.mode = mode
         p = self.p
+        if self.data.get('proxy'):  # this call was handed on (key 0, then 3): every request goes there now
+            self.proxied = True
+            if p.get('PBXcallStatus') == 'HANGUP':
+                self.con.execute('UPDATE sessions SET ended=COALESCE(ended,?) WHERE call_id=?', (self.now, self.call_id))
+            return proxy_to(self.data['proxy'], p)
         if p.get('PBXcallStatus') == 'HANGUP':
             return self.on_hangup()
         if self.cfg.get('pbx_number') and p.get('PBXnum') != self.cfg['pbx_number']:
@@ -1387,8 +1394,14 @@ class Call:
         if key == '2':
             import report
             return self.owner_menu(' '.join(report.spoken_summary(self.con, self.now)))
+        url = self.cfg.get('owner_proxy_url')
+        if key == '3' and url:  # hand the call to another IVR on this server, without a Technoline extension
+            self.data['proxy'] = url
+            self.save('proxied')
+            self.proxied = True
+            return proxy_to(url, self.p)
         box = self.cfg.get('owner_box_extension') or self.cfg.get('messages_copy_folder')
-        if key == '3' and box:  # Technoline's own voicemail box (extension 9)
+        if key == '3' and box:  # a Technoline extension
             self.save(None)
             return [{'type': 'goTo', 'goTo': str(box)}]
         self.save(None)
@@ -2135,10 +2148,25 @@ def merge_files(resp):
     return resp
 
 
+def proxy_to(url, params):
+    """Pass this request on to another IVR endpoint (same query string) and return its commands."""
+    try:
+        req = urllib.request.Request(url + ('&' if '?' in url else '?') + urllib.parse.urlencode(params),
+                                     headers={'User-Agent': 'shmartphone-proxy'})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            out = json.loads(r.read(1024 * 1024) or b'[]')
+    except Exception as e:
+        print('PROXY_ERROR', repr(e)[:200], flush=True)
+        return [say('המערכת אינה זמינה כרגע. נסו שוב מאוחר יותר.'), {'type': 'hangup'}]
+    return out if isinstance(out, list) else [out]
+
+
 def handle(cfg, con, p, day, mode='activate', now=None):
     """Returns (commands, wake_worker)."""
     c = Call(cfg, con, p, day, now or time.time())
     resp = c.run(mode if mode in MODES else 'activate')
+    if getattr(c, 'proxied', False):  # the other IVR's answer, as it is
+        return resp, c.wake
     if mode == 'menu':
         resp = back_to_menu(c, resp)
     return apply_voice(cfg, resp), c.wake

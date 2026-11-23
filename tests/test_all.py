@@ -2004,10 +2004,20 @@ class VoicemailTests(Base):
                      'מנויים פעילים: 2', 'כרגע מנוטרים 1 חדרים'):
             self.assertIn(part, text)
         self.assertEqual(r[0]['name'], 'own')  # then the owner's menu again
-        self.cfg['messages_copy_folder'] = '12101'
-        with self.con:  # 3: on to Technoline's own extension 9
-            r = call(menu='0', own='3')
-        self.assertEqual(r, [{'type': 'goTo', 'goTo': '12101'}])
+        self.cfg['owner_proxy_url'] = 'http://127.0.0.1:9/other'
+        seen = []
+        orig = ivr.proxy_to
+        ivr.proxy_to = lambda url, params: seen.append((url, params.get('own'), params.get('x'))) or [{'type': 'other'}]
+        try:
+            with self.con:  # 3: the call is handed on to the other IVR...
+                r = call(menu='0', own='3')
+            self.assertEqual(r, [{'type': 'other'}])
+            with self.con:  # ...and so is every request after it in this call
+                r = call(menu='0', own='3', x='5')
+            self.assertEqual(r, [{'type': 'other'}])
+        finally:
+            ivr.proxy_to = orig
+        self.assertEqual(seen, [('http://127.0.0.1:9/other', '3', None), ('http://127.0.0.1:9/other', '3', '5')])
         with self.con:  # another number: no summary
             r = ivr.handle(self.cfg, self.con, {**owner, 'PBXphone': '0544444444', 'PBXcallId': 'o4', 'menu': '0',
                                                 'own': '2'}, DAY, 'menu')[0]
