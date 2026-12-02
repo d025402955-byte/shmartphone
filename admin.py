@@ -146,6 +146,7 @@ label{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:13
 
 SORT_JS = """
 // click a column title to sort that table (again: reverse). Tables sorted by the server have data-server-sort.
+function initSort() {
 document.querySelectorAll('table:not([data-server-sort])').forEach(function (table) {
   var head = table.rows[0];
   if (!head || !head.cells.length || head.cells[0].tagName !== 'TH') return;
@@ -178,6 +179,51 @@ document.querySelectorAll('table:not([data-server-sort])').forEach(function (tab
     });
   });
 });
+}
+initSort();
+"""
+
+# Pages with the menu refresh themselves every 3 seconds (the content only, keeping the scroll position and a
+# column sort). Skipped while the tab is hidden, while a field has focus or was changed, and while text is selected.
+REFRESH_JS = """
+(function () {
+  var dirty = false, busy = false;
+  document.addEventListener('input', function () { dirty = true; });
+  document.addEventListener('change', function () { dirty = true; });
+  function sorted() {
+    var out = [];
+    document.querySelectorAll('main table').forEach(function (t, ti) {
+      if (!t.rows[0]) return;
+      Array.prototype.forEach.call(t.rows[0].cells, function (c, ci) { if (c.dataset.dir) out.push([ti, ci, c.dataset.dir]); });
+    });
+    return out;
+  }
+  setInterval(function () {
+    var a = document.activeElement, tag = a ? a.tagName : '';
+    if (busy || dirty || document.hidden || /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(tag) ||
+        String(window.getSelection() || '')) return;
+    busy = true;
+    fetch(location.href, {credentials: 'same-origin', redirect: 'manual'}).then(function (r) {
+      if (!r.ok) throw 0;
+      return r.text();
+    }).then(function (html) {
+      var doc = new DOMParser().parseFromString(html, 'text/html'), main = doc.querySelector('main');
+      var cur = document.querySelector('main'), a2 = document.activeElement;
+      if (!main || !cur || dirty || (a2 && /^(INPUT|SELECT|TEXTAREA)$/.test(a2.tagName))) return;
+      var keep = sorted(), x = window.scrollX, y = window.scrollY;
+      cur.innerHTML = main.innerHTML;
+      initSort();
+      var tables = document.querySelectorAll('main table');
+      keep.forEach(function (k) {
+        var th = tables[k[0]] && tables[k[0]].rows[0] && tables[k[0]].rows[0].cells[k[1]];
+        if (!th) return;
+        th.click();
+        if (k[2] === 'desc') th.click();
+      });
+      window.scrollTo(x, y);
+    }).catch(function () {}).then(function () { busy = false; });
+  }, 3000);
+})();
 """
 
 
@@ -193,7 +239,7 @@ def page(title, body, msg=None, err=None, nav=True):
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{E(title)} · שמרטפון</title>
 <style>{STYLE}</style></head><body><header><b>שמרטפון · ניהול</b>
 {links}</header>
-<main>{m}{body}</main><script>{SORT_JS}</script></body></html>"""
+<main>{m}{body}</main><script>{SORT_JS}{REFRESH_JS if nav else ''}</script></body></html>"""
 
 
 def hidden(cfg):
