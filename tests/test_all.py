@@ -2110,9 +2110,24 @@ class EarlyHangupMessageTests(Base):
         with self.con:
             r = ivr.handle(self.cfg, self.con, {**p, 'menu': '9'}, DAY, 'menu')[0]
         self.assertEqual(r[0]['fileName'], 'msg_h1')
+        self.assertEqual(r[0]['hangupSave'], 'yes')
         with self.con:
             ivr.handle(self.cfg, self.con, {**p, 'menu': '9', 'PBXcallStatus': 'HANGUP'}, DAY, 'menu')
         self.assertEqual(self.con.execute('SELECT file_name FROM messages').fetchone()[0], 'msg_h1')
+
+    def test_hung_up_message_found_by_name_and_emailed_with_audio(self):
+        self.cfg.update({'smtp': {'host': 'h', 'user': 'u', 'password': 'p', 'to': 't@x'}, 'messages_folder': '12116'})
+        with self.con:
+            self.con.execute("INSERT INTO messages(phone,file_name,duration,created,state) "
+                             "VALUES('0521','msg_h1',0,?,'pending')", (time.time(),))
+        lists = [[], [{'id': 3, 'name': 'msg_h1.wav', 'ivrName': 'IVR9'}]]
+        find = lambda c, n: core.find_message_file(c, n, api=lambda *a, **k: lists.pop(0), sleep=lambda s: None)
+        got, sent = [], []
+        core.process_message(self.cfg, self.db, fetch=lambda c, f: got.append(f) or b'MP3',
+                             mail=lambda c, r, a, t: sent.append(a), log=lambda *a, **k: None,
+                             stt=lambda c, a: '', copy=lambda c, r: '', find=find)
+        self.assertEqual((got, sent), (['IVR9'], [b'MP3']))
+        self.assertEqual(self.con.execute('SELECT file_id, state FROM messages').fetchone()[:], ('IVR9', 'emailed'))
 
 
 class FreshNoiseTests(Base):

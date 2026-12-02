@@ -494,8 +494,24 @@ def _smtp_send(s, m):
         srv.send_message(m)
 
 
+def find_message_file(cfg, file_name, api=files_api, sleep=time.sleep, tries=6):
+    """The file id (ivrName) of a recording saved under file_name in messages_folder, or None.
+    A caller who hung up before '#' (hangupSave) sends no file id; the file can take a few seconds to show up."""
+    folder = cfg.get('messages_folder')
+    if not folder or not file_name:
+        return None
+    for i in range(tries):
+        files = api(cfg, 'filesList', extensionId=str(folder)) or []
+        for f in files:
+            if f.get('ivrName') and (f.get('name') == file_name or str(f.get('name', '')).rsplit('.', 1)[0] == file_name):
+                return str(f['ivrName'])
+        if i < tries - 1:
+            sleep(5)
+    return None
+
+
 def process_message(cfg, db_path, fetch=fetch_recording, mail=send_email, log=print, copy=copy_message_file,
-                    stt=transcribe):
+                    stt=transcribe, find=find_message_file):
     if not cfg.get('smtp'):
         return False
     con = store.connect(db_path)
@@ -509,6 +525,18 @@ def process_message(cfg, db_path, fetch=fetch_recording, mail=send_email, log=pr
         con.commit()
     finally:
         con.close()
+    if not row['file_id'] and row['file_name']:  # hung up before '#': look the saved file up by its name
+        try:
+            fid = find(cfg, row['file_name'])
+        except Exception as e:
+            fid = None
+            log('MESSAGE_FIND_ERROR', row['id'], repr(e)[:150], flush=True)
+        if fid:
+            row = {**dict(row), 'file_id': fid}
+            con = store.connect(db_path)
+            with con:
+                con.execute('UPDATE messages SET file_id=? WHERE id=?', (fid, row['id']))
+            con.close()
     try:
         audio = fetch(cfg, row['file_id']) if row['file_id'] else b''
         try:  # a transcript is a bonus: the email goes out without it rather than wait or fail
