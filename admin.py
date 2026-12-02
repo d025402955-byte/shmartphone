@@ -187,7 +187,7 @@ def page(title, body, msg=None, err=None, nav=True):
         m = f'<div class="msg">{E(msg)}</div>'
     if err:
         m += f'<div class="msg err">{E(err)}</div>'
-    links = """<a href="/admin">מנויים</a><a href="/admin/new">מנוי חדש</a><a href="/admin/activity">פעילות</a>
+    links = """<a href="/admin">מנויים</a><a href="/admin/new">מנוי חדש</a><a href="/admin/activity">פעילות</a><a href="/admin/payments">תשלומים</a>
 <a href="/admin/import">ייבוא</a><a href="/admin/export.csv">ייצוא CSV</a><a href="/admin/logout">יציאה</a>""" if nav else ''
     return f"""<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{E(title)} · שמרטפון</title>
@@ -495,6 +495,52 @@ def payments_card(con):
 <th>אישור / סיבה</th><th>עסקה</th><th>הו"ק</th></tr>{trs}</table></div></div>"""
 
 
+HE_MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר',
+             'דצמבר']
+
+
+def money(x):
+    return E(('%.2f' % float(x or 0)).rstrip('0').rstrip('.')) + ' ₪'
+
+
+def monthly_summary(con):
+    """Successful payments per calendar month (Israel time): count and amount by kind, and the total.
+    Phone payments still waiting for the Nedarim charge (pending=1) are shown apart, not in the total;
+    cancelled ones (pending=2) are left out."""
+    months = {}
+    for p in con.execute('SELECT plan, source, amount, pending, created FROM payments'):
+        lt = time.localtime(p['created'])
+        m = months.setdefault((lt.tm_year, lt.tm_mon), {'monthly': [0, 0.0], 'annual': [0, 0.0], 'deposit': [0, 0.0],
+                                                          'other': [0, 0.0], 'waiting': [0, 0.0]})
+        if p['pending'] == 2:
+            continue
+        key = 'waiting' if p['pending'] == 1 else p['plan'] if p['plan'] in ('monthly', 'annual', 'deposit') else 'other'
+        m[key][0] += 1
+        m[key][1] += float(p['amount'] or 0)
+
+    def cell(c):
+        return f"<td>{money(c[1])}<span class='muted'> ({c[0]})</span></td>" if c[0] else '<td class="muted">—</td>'
+    trs, year_tot = [], {}
+    for (y, mo), m in sorted(months.items(), reverse=True):
+        total = sum(m[k][1] for k in ('monthly', 'annual', 'deposit', 'other'))
+        count = sum(m[k][0] for k in ('monthly', 'annual', 'deposit', 'other'))
+        year_tot[y] = year_tot.get(y, 0.0) + total
+        trs.append(f"<tr><td>{HE_MONTHS[mo - 1]} {y}</td>{cell(m['monthly'])}{cell(m['annual'])}{cell(m['deposit'])}"
+                   f"{cell(m['other'])}<td><b>{money(total)}</b><span class='muted'> ({count})</span></td>"
+                   f"{cell(m['waiting'])}</tr>")
+    years = ' · '.join(f'{y}: {money(t)}' for y, t in sorted(year_tot.items(), reverse=True))
+    return f"""<div class="card"><h3>סיכום תשלומים חודשי</h3>
+<p class="muted">תשלומים שבוצעו בכל חודש. בסוגריים: מספר התשלומים. "ממתין" = תשלום בטלפון שעוד לא נראה בנדרים פלוס,
+ולא נכלל בסה"כ. תשלומים שבוטלו לא נספרים.</p>
+<p><b>סה"כ לפי שנה:</b> {years or '—'}</p>
+<div class="wrap"><table><tr><th>חודש</th><th>מנוי חודשי</th><th>מנוי שנתי</th><th>פיקדון</th><th>אחר</th>
+<th>סה"כ</th><th>ממתין</th></tr>{''.join(trs) or '<tr><td colspan=7 class=muted>אין תשלומים</td></tr>'}</table></div></div>"""
+
+
+def payments_page(cfg, con):
+    return page('תשלומים', monthly_summary(con) + payments_card(con))
+
+
 def activity_page(cfg, con):
     live = con.execute("SELECT x.*, s.name, s.main_phone FROM sessions x LEFT JOIN subscribers s ON s.id=x.subscriber_id "
                        "WHERE x.ended IS NULL AND (x.mon_start IS NOT NULL OR x.started>?) "
@@ -619,6 +665,8 @@ def handle(cfg, con, method, path, query, headers, body, day):
         return redirect(f'/admin/sub/{sid}?m=created')
     if parts == ['activity']:
         return html_ok(activity_page(cfg, con))
+    if parts == ['payments']:
+        return html_ok(payments_page(cfg, con))
     if len(parts) == 2 and parts[0] == 'msg' and parts[1].endswith('.mp3') and parts[1][:-4].isdigit():
         m = con.execute('SELECT * FROM messages WHERE id=?', (int(parts[1][:-4]),)).fetchone()
         if not m or not m['file_id']:

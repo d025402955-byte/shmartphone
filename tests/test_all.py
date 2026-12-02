@@ -2115,6 +2115,20 @@ class EarlyHangupMessageTests(Base):
             ivr.handle(self.cfg, self.con, {**p, 'menu': '9', 'PBXcallStatus': 'HANGUP'}, DAY, 'menu')
         self.assertEqual(self.con.execute('SELECT file_name FROM messages').fetchone()[0], 'msg_h1')
 
+    def test_monthly_payments_summary(self):
+        t = time.mktime((2026, 11, 15, 12, 0, 0, 0, 0, -1))
+        with self.con:
+            for plan, amount, pending in (('monthly', 10, None), ('monthly', 10, None), ('annual', 100, None),
+                                          ('deposit', 20, 1), ('monthly', 10, 2)):
+                self.con.execute('INSERT INTO payments(source,plan,amount,pending,created) VALUES(?,?,?,?,?)',
+                                 ('phone', plan, amount, pending, t))
+        st, _, out, _ = admin.handle(self.cfg, self.con, 'GET', '/admin/payments', '', {}, b'', DAY)
+        out = out.decode() if isinstance(out, bytes) else out
+        self.assertEqual(st, 200)
+        self.assertIn('נובמבר 2026', out)
+        self.assertIn('<b>120 ₪</b>', out)  # waiting (pending=1) and cancelled (pending=2) are not in the total
+        self.assertIn('2026: 120 ₪', out)
+
     def test_hung_up_message_found_by_name_and_emailed_with_audio(self):
         self.cfg.update({'smtp': {'host': 'h', 'user': 'u', 'password': 'p', 'to': 't@x'}, 'messages_folder': '12116'})
         with self.con:
