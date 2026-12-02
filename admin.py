@@ -233,7 +233,7 @@ def page(title, body, msg=None, err=None, nav=True):
         m = f'<div class="msg">{E(msg)}</div>'
     if err:
         m += f'<div class="msg err">{E(err)}</div>'
-    links = """<a href="/admin">מנויים</a><a href="/admin/new">מנוי חדש</a><a href="/admin/activity">פעילות</a><a href="/admin/payments">תשלומים</a>
+    links = """<a href="/admin">מנויים</a><a href="/admin/new">מנוי חדש</a><a href="/admin/activity">פעילות</a>
 <a href="/admin/import">ייבוא</a><a href="/admin/export.csv">ייצוא CSV</a><a href="/admin/logout">יציאה</a>""" if nav else ''
     return f"""<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{E(title)} · שמרטפון</title>
@@ -583,10 +583,6 @@ def monthly_summary(con):
 <th>סה"כ</th><th>ממתין</th></tr>{''.join(trs) or '<tr><td colspan=7 class=muted>אין תשלומים</td></tr>'}</table></div></div>"""
 
 
-def payments_page(cfg, con):
-    return page('תשלומים', monthly_summary(con) + payments_card(con))
-
-
 def activity_page(cfg, con):
     live = con.execute("SELECT x.*, s.name, s.main_phone FROM sessions x LEFT JOIN subscribers s ON s.id=x.subscriber_id "
                        "WHERE x.ended IS NULL AND (x.mon_start IS NOT NULL OR x.started>?) "
@@ -606,6 +602,7 @@ def activity_page(cfg, con):
                  f"<td>{E(r['kind'])}</td><td>{E(r['alert_phone'] or '')}</td><td>{E(r['state'])}</td>"
                  f"<td class='muted'>{E((r['result'] or '')[:120])}</td></tr>" for r in alerts)
     return page('פעילות', f"""<div class="card"><h3>ניטורים ושיחות פתוחים</h3><div class="wrap"><table>{SESSION_HEAD}{lv}</table></div></div>
+{monthly_summary(con)}
 {payments_card(con)}
 <div class="card"><h3>הודעות לשירות הלקוחות</h3><div class="wrap"><table><tr><th>זמן</th><th>מטלפון</th><th>מנוי</th>
 <th>אורך</th><th>מצב</th><th></th></tr>{ms}</table></div></div>
@@ -711,8 +708,6 @@ def handle(cfg, con, method, path, query, headers, body, day):
         return redirect(f'/admin/sub/{sid}?m=created')
     if parts == ['activity']:
         return html_ok(activity_page(cfg, con))
-    if parts == ['payments']:
-        return html_ok(payments_page(cfg, con))
     if len(parts) == 2 and parts[0] == 'msg' and parts[1].endswith('.mp3') and parts[1][:-4].isdigit():
         m = con.execute('SELECT * FROM messages WHERE id=?', (int(parts[1][:-4]),)).fetchone()
         if not m or not m['file_id']:

@@ -2122,7 +2122,7 @@ class EarlyHangupMessageTests(Base):
                                           ('deposit', 20, 1), ('monthly', 10, 2)):
                 self.con.execute('INSERT INTO payments(source,plan,amount,pending,created) VALUES(?,?,?,?,?)',
                                  ('phone', plan, amount, pending, t))
-        st, _, out, _ = admin.handle(self.cfg, self.con, 'GET', '/admin/payments', '', {}, b'', DAY)
+        st, _, out, _ = admin.handle(self.cfg, self.con, 'GET', '/admin/activity', '', {}, b'', DAY)
         out = out.decode() if isinstance(out, bytes) else out
         self.assertEqual(st, 200)
         self.assertIn('נובמבר 2026', out)
