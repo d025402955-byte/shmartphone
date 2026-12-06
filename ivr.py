@@ -122,7 +122,18 @@ TEXTS = {
                      'לטעינת פיקדון התקשרו מהטלפון הרשום, הקישו 4, אחר כך 5, ואחר כך 3.',
     'vm_none': 'אין הודעות.',
     'owner_menu': 'לשמיעת ההודעות הקישו 1. לסיכום של 24 השעות האחרונות הקישו 2. '
-                  'למעבר לתפריט שמרטף הקישו 3. לסיום הקישו 0.',
+                  'למעבר לתפריט שמרטף הקישו 3.',
+    'owner_box': 'לשמיעת ההודעות שהושארו בקו',
+    'owner_box_key': 'הקישו 4.',
+    'owner_end': 'לסיום הקישו 0.',
+    'ym_intro': 'יש {n} הודעות. מתחילים מהחדשה ביותר. בכל רגע: לבאה הקישו 3, לקודמת 1, לשמיעה חוזרת 2, '
+                'לפרטי ההודעה 5, לחיוג למשאיר ההודעה 8, לחזרה לתפריט 0.',
+    'ym_item': 'הודעה {i}.',
+    'ym_from': 'מהטלפון',
+    'ym_when': 'ב-{date} בשעה {hh}, {sec} שניות.',
+    'ym_error': 'לא הצלחנו לקבל את ההודעות מהקו השני כרגע.',
+    'ym_error_one': 'לא הצלחנו להשמיע את ההודעה הזו.',
+    'ym_end': 'אלה כל ההודעות.',
     'vm_intro': 'יש {n} הודעות, מתוכן {new} חדשות. מתחילים מהחדשה ביותר. '
                 'בכל רגע: לבאה הקישו 3, לקודמת 1, לשמיעה חוזרת 2, לפרטי ההודעה 5, למחיקה 7, '
                 'לחיוג למשאיר ההודעה 8, לסיום 0.',
@@ -469,6 +480,8 @@ class Call:
             'rc_done': ('rcd', self.on_reconnect_done), 'stop_pick': ('stp', self.on_stop_pick),
             'al_mode': ('alt', self.on_alert_mode), 'pay_dep': ('pdep', self.on_deposit_pick),
             'vm_nav': ('vnav', self.on_vm_nav),
+            'ym_nav': ('ynav', self.on_ym_nav),
+            'ym_route': ('yroute', lambda _r: self.ym_play(self.data.get('yidx', 0) + 1)),
             'own_menu': ('own', self.on_owner_menu),
             'vm_route': ('vroute', lambda _r: self.vm_play(self.data.get('vidx', 0) + 1)),
             'act_conf': ('aconf', self.on_act_conf), 'act_more': ('amore', self.on_act_more),
@@ -1384,7 +1397,11 @@ class Call:
 
     def owner_menu(self, prefix=None):
         self.save('own_menu')
-        return [ask('own', [prefix, t(self.cfg, 'owner_menu')], timeout=8)]
+        import yemotbox
+        b = yemotbox.box(self.cfg)
+        extra = [t(self.cfg, 'owner_box'), {'digits': str(b.get('line', ''))}, t(self.cfg, 'owner_box_key')] \
+            if b and b.get('line') else [t(self.cfg, 'owner_box') + ' השני', t(self.cfg, 'owner_box_key')] if b else []
+        return [ask('own', [prefix, t(self.cfg, 'owner_menu')] + extra + [t(self.cfg, 'owner_end')], timeout=8)]
 
     def on_owner_menu(self, key):
         if not self.data.get('vm_ok'):  # only after the right code in this call
@@ -1394,6 +1411,8 @@ class Call:
         if key == '2':
             import report
             return self.owner_menu(' '.join(report.spoken_summary(self.con, self.now)))
+        if key == '4' and __import__('yemotbox').box(self.cfg):
+            return self.ym_list()
         url = self.cfg.get('owner_proxy_url')
         if key == '3' and url:  # hand the call to another IVR on this server, without a Technoline extension
             self.data['proxy'] = url
@@ -1482,6 +1501,74 @@ class Call:
                 store.audit(self.con, 'voicemail_delete', {'id': row['id']})
                 return self.vm_play(idx + 1, t(self.cfg, 'vm_deleted'))
         return self.vm_play(idx + 1)
+
+    # ----- 0 -> 4: messages left on the owner's other line (Yemot), see yemotbox.py -----
+    def ym_list(self):
+        import yemotbox
+        try:
+            items = yemotbox.listing(self.cfg)
+        except Exception as e:
+            store.audit(self.con, 'ymbox_error', {'error': str(e)[:200]})
+            return self.owner_menu(t(self.cfg, 'ym_error'))
+        if not items:
+            return self.owner_menu(t(self.cfg, 'vm_none'))
+        self.data['ym'] = items
+        return self.ym_play(0, t(self.cfg, 'ym_intro', n=len(items)))
+
+    def ym_menu(self, files):
+        self.save('ym_nav')
+        return [{'type': 'simpleMenu', 'name': 'ynav', 'enabledKeys': '0,1,2,3,5,8', 'times': 1,
+                 'timeout': int(self.cfg.get('history_gap', 2)), 'errorReturn': 'NEXT',
+                 'files': [f if isinstance(f, dict) else {'text': f} for f in files if f]}]
+
+    def ym_play(self, idx, prefix=None):
+        import yemotbox
+        items = self.data.get('ym', [])
+        idx = max(0, idx)
+        if idx >= len(items):
+            return self.owner_menu(' '.join(x for x in (prefix, t(self.cfg, 'ym_end')) if x))
+        self.data['yidx'] = idx
+        name, uid, _ = items[idx]
+        try:
+            item = yemotbox.ensure(self.cfg, self.con, name, uid)
+        except Exception as e:
+            store.audit(self.con, 'ymbox_error', {'error': str(e)[:200]})
+            return self.ym_menu([prefix, t(self.cfg, 'ym_item', i=idx + 1), t(self.cfg, 'ym_error_one')])
+        yemotbox.prefetch(self.cfg, items[idx + 1:idx + 3])
+        return self.ym_menu([prefix, t(self.cfg, 'ym_item', i=idx + 1), item])
+
+    def ym_details(self, idx):
+        import yemotbox
+        items = self.data.get('ym', [])
+        if idx >= len(items):
+            return []
+        d = yemotbox.parse(items[idx][0])
+        out = [t(self.cfg, 'ym_from'), {'digits': d['phone']}] if d['phone'] else [t(self.cfg, 'vm_unknown')]
+        return out + [t(self.cfg, 'ym_when', date=say_date(d['date']), hh=d['hh'], sec=items[idx][2])]
+
+    def on_ym_nav(self, key):
+        import yemotbox
+        idx = self.data.get('yidx', 0)
+        if key == '0':
+            return self.owner_menu()
+        if key == '1':
+            return self.ym_play(idx - 1, t(self.cfg, 'vm_first') if idx == 0 else None)
+        if key == '2':
+            return self.ym_play(idx)
+        if key == '5':
+            return self.ym_menu(self.ym_details(idx))
+        if key == '8':  # call the person who left the message and connect the owner to them
+            items = self.data.get('ym', [])
+            phone = store.norm_phone(yemotbox.parse(items[idx][0])['phone']) if idx < len(items) else ''
+            if store.valid_phone(phone):
+                store.audit(self.con, 'ymbox_callback', {'phone': phone})
+                self.save('ym_route')
+                return [say(t(self.cfg, 'vm_dialing')),
+                        {'type': 'simpleRouting', 'name': 'yroute', 'dialPhone': phone,
+                         'displayNumber': str(self.cfg.get('pbx_number') or ''), 'routingMusic': 'no',
+                         'ringSec': 40, 'limit': ''}]
+            return self.ym_menu([t(self.cfg, 'vm_no_phone')])
+        return self.ym_play(idx + 1)
 
     # ----- 3: info -----
     def info(self):

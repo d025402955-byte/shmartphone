@@ -2023,6 +2023,58 @@ class VoicemailTests(Base):
                                                 'own': '2'}, DAY, 'menu')[0]
         self.assertNotIn('נכנסו', ' '.join(spoken(x) for x in r if x.get('files')))
 
+    def test_owner_hears_the_other_line(self):
+        import yemotbox
+        name = 'DID-033136289-Phone-0521234567-routing-0547528787-Date-2026-12-06-09-40-29.wav'
+        older = 'DID-033136289-Phone-023766322-routing-0547528787-Date-2026-12-05-08-59-42.wav'
+        listing = {'responseStatus': 'OK', 'files': [
+            {'name': older, 'uniqueId': 'u2', 'fileType': 'AUDIO', 'exists': True, 'duration': 12.2},
+            {'name': name, 'uniqueId': 'u1', 'fileType': 'AUDIO', 'exists': True, 'duration': 28.04}]}
+        uploads = []
+        orig = yemotbox._ym, yemotbox._upload, yemotbox._tl, yemotbox.prefetch
+        yemotbox._ym = lambda cfg, cmd, **p: json.dumps(listing).encode() if cmd == 'GetIVR2Dir' else b'RIFFxx'
+        yemotbox._upload = lambda cfg, folder, n, audio: uploads.append((folder, n)) or str(len(uploads))
+        yemotbox._tl = lambda cfg, action, **p: [{'id': str(len(uploads)), 'ivrName': 'IV' + str(len(uploads))}]
+        yemotbox.prefetch = lambda cfg, items: None
+        yemotbox._mem.clear()
+        self.cfg.update({'yemot_box': {'token': 'T', 'path': 'ivr2:Trash/PrivateDIDGuestRecord', 'line': '033136289'},
+                         'messages_folder': '12116'})
+        try:
+            with self.con:
+                store.create_subscriber(self.con, main_phone='0533333333', plan='free', status='active')
+            owner = {'PBXphone': '0533333333', 'PBXnum': PBX, 'PBXcallId': 'y1', 'PBXcallStatus': 'CALL'}
+            call = lambda **a: ivr.handle(self.cfg, self.con, {**owner, **a}, DAY, 'menu')[0]
+            with self.con:
+                call()
+            with self.con:
+                r = call(menu='0')
+            self.assertIn('הקישו 4', spoken(r[0]))
+            self.assertIn(sp('033136289'), spoken(r[0]))
+            with self.con:
+                r = call(menu='0', own='4')  # the newest first, uploaded to Technoline once
+            self.assertEqual(r[0]['name'], 'ynav')
+            self.assertIn({'fileId': 'IV1', 'extensionId': '12116'}, r[0]['files'])
+            self.assertEqual(uploads, [('12116', 'ym_u1.wav')])
+            with self.con:
+                r = call(menu='0', own='4', ynav='5')  # details: phone, date, time, length
+            self.assertIn(sp('0521234567'), spoken(r[0]))
+            self.assertIn('בשעה 09:40, 28 שניות', spoken(r[0]))
+            with self.con:
+                r = call(menu='0', own='4', ynav='2')  # again: no second upload
+            self.assertEqual(len(uploads), 1)
+            with self.con:
+                r = call(menu='0', own='4', ynav='8')  # call the sender back
+            self.assertEqual((r[-1]['type'], r[-1]['dialPhone']), ('simpleRouting', '0521234567'))
+            with self.con:
+                r = call(menu='0', own='4', ynav='8', yroute='ANSWERED')  # then the next message
+            self.assertIn({'fileId': 'IV2', 'extensionId': '12116'}, r[0]['files'])
+            with self.con:
+                r = call(menu='0', own='4', ynav='3')  # past the last one: the owner's menu
+            self.assertEqual(r[0]['name'], 'own')
+            self.assertIn('אלה כל ההודעות', spoken(r[0]))
+        finally:
+            yemotbox._ym, yemotbox._upload, yemotbox._tl, yemotbox.prefetch = orig
+
     def test_key0_for_a_number_that_is_not_free_just_shows_menu(self):
         p = {'PBXphone': '0533333333', 'PBXnum': PBX, 'PBXcallId': 'o2', 'PBXcallStatus': 'CALL'}
         with self.con:
