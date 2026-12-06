@@ -93,11 +93,10 @@ def _fetch(cfg, folder, name, uid):
     if audio[:4] != b'RIFF':
         raise RuntimeError('download: ' + audio[:200].decode('utf-8', 'replace'))
     tl_id = _upload(cfg, folder, f'ym_{uid}.wav', audio)
-    ivr_name = next((f.get('ivrName') for f in _tl(cfg, 'filesList', extensionId=folder) or []
-                     if str(f.get('id')) == tl_id), None)
-    if not ivr_name:
+    f = next((f for f in _tl(cfg, 'filesList', extensionId=folder) or [] if str(f.get('id')) == tl_id), None)
+    if not f:
         raise RuntimeError('uploaded file not listed')
-    return {'id': tl_id, 'ivr': ivr_name, 't': int(time.time())}
+    return {'id': tl_id, 'ivr': f.get('ivrName'), 'name': f.get('name') or f'ym_{uid}.wav', 't': int(time.time())}
 
 
 def ensure(cfg, con, name, uid):
@@ -123,7 +122,8 @@ def ensure(cfg, con, name, uid):
             got = _mem.get(uid)
             if not got:
                 raise RuntimeError('upload failed')
-    return {'fileId': got['ivr'], 'extensionId': folder}
+    # by name in its extension, as the other recordings: Technoline plays silence for a bare fileId
+    return {'fileName': got.get('name') or f'ym_{uid}.wav', 'extensionId': folder}
 
 
 def prefetch(cfg, items):

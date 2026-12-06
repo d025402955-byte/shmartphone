@@ -139,7 +139,7 @@ def make_handler(cfg):
                     wake.set()
                 results = {k: params[k] for k in ('join', 'DURATION_join', 'nm', 'DURATION_nm', 'rcw', 'rcd', 'alm', 'menu',
                                                   'pmenu', 'aconf', 'vw', 'vcm', 'payment', 'CONFIRM_payment', 'hnav',
-                                                  'vnav', 'rec', 'FILEID_rec', 'DURATION_rec')
+                                                  'vnav', 'own', 'ynav', 'yroute', 'rec', 'FILEID_rec', 'DURATION_rec')
                            if k in params}
                 if 'vpin' in params:
                     results['vpin'] = '***'

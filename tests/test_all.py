@@ -2034,7 +2034,7 @@ class VoicemailTests(Base):
         orig = yemotbox._ym, yemotbox._upload, yemotbox._tl, yemotbox.prefetch
         yemotbox._ym = lambda cfg, cmd, **p: json.dumps(listing).encode() if cmd == 'GetIVR2Dir' else b'RIFFxx'
         yemotbox._upload = lambda cfg, folder, n, audio: uploads.append((folder, n)) or str(len(uploads))
-        yemotbox._tl = lambda cfg, action, **p: [{'id': str(len(uploads)), 'ivrName': 'IV' + str(len(uploads))}]
+        yemotbox._tl = lambda cfg, action, **p: [{'id': str(len(uploads)), 'ivrName': 'IV', 'name': f'ym_u{len(uploads)}.wav'}]
         yemotbox.prefetch = lambda cfg, items: None
         yemotbox._mem.clear()
         self.cfg.update({'yemot_box': {'token': 'T', 'path': 'ivr2:Trash/PrivateDIDGuestRecord', 'line': '033136289'},
@@ -2053,7 +2053,7 @@ class VoicemailTests(Base):
             with self.con:
                 r = call(menu='0', own='4')  # the newest first, uploaded to Technoline once
             self.assertEqual(r[0]['name'], 'ynav')
-            self.assertIn({'fileId': 'IV1', 'extensionId': '12116'}, r[0]['files'])
+            self.assertIn({'fileName': 'ym_u1.wav', 'extensionId': '12116'}, r[0]['files'])
             self.assertEqual(uploads, [('12116', 'ym_u1.wav')])
             with self.con:
                 r = call(menu='0', own='4', ynav='5')  # details: phone, date, time, length
@@ -2067,7 +2067,7 @@ class VoicemailTests(Base):
             self.assertEqual((r[-1]['type'], r[-1]['dialPhone']), ('simpleRouting', '0521234567'))
             with self.con:
                 r = call(menu='0', own='4', ynav='8', yroute='ANSWERED')  # then the next message
-            self.assertIn({'fileId': 'IV2', 'extensionId': '12116'}, r[0]['files'])
+            self.assertIn({'fileName': 'ym_u2.wav', 'extensionId': '12116'}, r[0]['files'])
             with self.con:
                 r = call(menu='0', own='4', ynav='3')  # past the last one: the owner's menu
             self.assertEqual(r[0]['name'], 'own')
