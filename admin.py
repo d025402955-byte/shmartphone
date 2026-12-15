@@ -315,8 +315,10 @@ def list_page(cfg, con, q, day):
                      '(SELECT subscriber_id FROM phones WHERE phone LIKE ?) OR s.legacy_id=?)')
         args += [f'%{term}%', f'%{digits or term}%', f'%{digits or term}%', term]
     if status == 'expired':
-        where.append("s.status IN ('active','trial') AND s.plan!='free' AND s.expires IS NOT NULL AND s.expires<?")
-        args.append(day.isoformat())
+        where.append("((s.status='trial' AND s.expires IS NOT NULL AND s.expires<?) OR (s.status='active' AND "
+                     "s.plan NOT IN ('free','prepaid') AND s.expires IS NOT NULL AND s.expires<?) OR "
+                     "(s.status='active' AND s.plan='prepaid' AND COALESCE(s.balance,0)<=0))")
+        args += [day.isoformat(), day.isoformat()]
     elif status in store.STATUSES:
         where.append('s.status=?')
         args.append(status)
@@ -329,13 +331,17 @@ def list_page(cfg, con, q, day):
     rows = con.execute(f'SELECT s.*, (SELECT COUNT(*) FROM phones p WHERE p.subscriber_id=s.id) AS nph '
                        f'FROM subscribers s {w} ORDER BY {order} LIMIT ? OFFSET ?',
                        args + [PAGE_SIZE, (pg - 1) * PAGE_SIZE]).fetchall()
-    # the summary counts only subscribers whose subscription has not run out (free plans never run out);
-    # the ones that ran out are shown apart, as the 'expired' filter counts them
-    today = day.isoformat()
-    counts = dict(con.execute("SELECT status, COUNT(*) FROM subscribers WHERE plan='free' OR expires IS NULL "
-                              'OR expires>=? GROUP BY status', (today,)).fetchall())
-    n_expired = con.execute("SELECT COUNT(*) FROM subscribers WHERE status IN ('active','trial') AND plan!='free' "
-                            'AND expires IS NOT NULL AND expires<?', (today,)).fetchone()[0]
+    # the summary counts only subscribers who may use the service today (store.authorization: a paid plan
+    # until its date, a deposit while it has a balance, a trial until its date, free always), by plan.
+    # Imported trials that never started (no date yet: their 7 days start with their first call) are apart.
+    valid, n_expired, n_unstarted = {}, 0, 0
+    for r in con.execute('SELECT status, plan, expires, balance FROM subscribers'):
+        if r['status'] == 'trial' and not r['expires']:
+            n_unstarted += 1
+        elif store.authorization(r, day)[0]:
+            valid[r['plan']] = valid.get(r['plan'], 0) + 1
+        elif r['status'] in ('active', 'trial'):
+            n_expired += 1
     trs = []
     for r in rows:
         expired = r['expires'] and r['expires'] < day.isoformat() and r['plan'] != 'free'
@@ -363,8 +369,9 @@ def list_page(cfg, con, q, day):
         nav = ' '.join(
             f"<a class='btn{'' if i == pg else ' btn2'}' href='/admin?{base}&p={i}'>{i}</a>"
             for i in range(max(1, pg - 5), min(pages, pg + 5) + 1))
-    summary = ' · '.join(f'{E(v)}: {counts.get(k, 0)}' for k, v in store.STATUSES.items())
-    summary += f" · <a href='/admin?status=expired'>פג תוקף: {n_expired}</a>"
+    summary = (f"<b>בתוקף: {sum(valid.values())}</b> · "
+               + ' · '.join(f'{E(store.PLANS[k])}: {valid.get(k, 0)}' for k in ('monthly', 'annual', 'prepaid', 'free', 'trial'))
+               + f" · <a href='/admin?status=expired'>פג תוקף: {n_expired}</a> · לא התחילו ניסיון: {n_unstarted}")
     return page('מנויים', f"""<div class="card"><form class="row" method="get" action="/admin">
 <label>חיפוש (שם / טלפון)<input name="q" value="{E(term)}"></label>
 <label>סטטוס<select name="status">{options(stat_opts, status)}</select></label>

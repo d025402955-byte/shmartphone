@@ -2175,9 +2175,15 @@ class EarlyHangupMessageTests(Base):
                                  'VALUES(?,?,?,?,0,0)', ('05' + str(len(plan)) + exp[:4] + '1234'[:8 - len(exp[:4])],
                                                          plan, status, exp))
         out = admin.list_page(self.cfg, self.con, {}, DAY)
-        self.assertIn('פעיל: 2', out)  # the unexpired paid one and the free one
-        self.assertIn('תקופת ניסיון: 0', out)
+        self.assertIn('בתוקף: 2', out)  # the unexpired paid one and the free one
+        self.assertIn('חודשי: 1', out)
+        self.assertIn('חינם: 1', out)
+        self.assertIn('ניסיון: 0', out)
         self.assertIn('פג תוקף: 2', out)
+        with self.con:
+            self.con.execute("INSERT INTO subscribers(main_phone,plan,status,created,updated) "
+                             "VALUES('0529999999','trial','trial',0,0)")
+        self.assertIn('לא התחילו ניסיון: 1', admin.list_page(self.cfg, self.con, {}, DAY))
 
     def test_monthly_payments_summary(self):
         t = time.mktime((2026, 11, 15, 12, 0, 0, 0, 0, -1))
