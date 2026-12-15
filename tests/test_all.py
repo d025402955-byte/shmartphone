@@ -2167,6 +2167,18 @@ class EarlyHangupMessageTests(Base):
             ivr.handle(self.cfg, self.con, {**p, 'menu': '9', 'PBXcallStatus': 'HANGUP'}, DAY, 'menu')
         self.assertEqual(self.con.execute('SELECT file_name FROM messages').fetchone()[0], 'msg_h1')
 
+    def test_subscribers_summary_counts_only_unexpired(self):
+        with self.con:
+            for plan, status, exp in (('monthly', 'active', '2099-01-01'), ('monthly', 'active', '2000-01-01'),
+                                      ('free', 'active', '2000-01-01'), ('trial', 'trial', '2000-01-01')):
+                self.con.execute('INSERT INTO subscribers(main_phone,plan,status,expires,created,updated) '
+                                 'VALUES(?,?,?,?,0,0)', ('05' + str(len(plan)) + exp[:4] + '1234'[:8 - len(exp[:4])],
+                                                         plan, status, exp))
+        out = admin.list_page(self.cfg, self.con, {}, DAY)
+        self.assertIn('פעיל: 2', out)  # the unexpired paid one and the free one
+        self.assertIn('תקופת ניסיון: 0', out)
+        self.assertIn('פג תוקף: 2', out)
+
     def test_monthly_payments_summary(self):
         t = time.mktime((2026, 11, 15, 12, 0, 0, 0, 0, -1))
         with self.con:

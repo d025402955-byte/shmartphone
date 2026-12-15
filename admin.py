@@ -329,7 +329,13 @@ def list_page(cfg, con, q, day):
     rows = con.execute(f'SELECT s.*, (SELECT COUNT(*) FROM phones p WHERE p.subscriber_id=s.id) AS nph '
                        f'FROM subscribers s {w} ORDER BY {order} LIMIT ? OFFSET ?',
                        args + [PAGE_SIZE, (pg - 1) * PAGE_SIZE]).fetchall()
-    counts = dict(con.execute('SELECT status, COUNT(*) FROM subscribers GROUP BY status').fetchall())
+    # the summary counts only subscribers whose subscription has not run out (free plans never run out);
+    # the ones that ran out are shown apart, as the 'expired' filter counts them
+    today = day.isoformat()
+    counts = dict(con.execute("SELECT status, COUNT(*) FROM subscribers WHERE plan='free' OR expires IS NULL "
+                              'OR expires>=? GROUP BY status', (today,)).fetchall())
+    n_expired = con.execute("SELECT COUNT(*) FROM subscribers WHERE status IN ('active','trial') AND plan!='free' "
+                            'AND expires IS NOT NULL AND expires<?', (today,)).fetchone()[0]
     trs = []
     for r in rows:
         expired = r['expires'] and r['expires'] < day.isoformat() and r['plan'] != 'free'
@@ -358,6 +364,7 @@ def list_page(cfg, con, q, day):
             f"<a class='btn{'' if i == pg else ' btn2'}' href='/admin?{base}&p={i}'>{i}</a>"
             for i in range(max(1, pg - 5), min(pages, pg + 5) + 1))
     summary = ' · '.join(f'{E(v)}: {counts.get(k, 0)}' for k, v in store.STATUSES.items())
+    summary += f" · <a href='/admin?status=expired'>פג תוקף: {n_expired}</a>"
     return page('מנויים', f"""<div class="card"><form class="row" method="get" action="/admin">
 <label>חיפוש (שם / טלפון)<input name="q" value="{E(term)}"></label>
 <label>סטטוס<select name="status">{options(stat_opts, status)}</select></label>
