@@ -304,24 +304,50 @@ def renew_label(r):
     return 'פעיל' if r['keva_id'] else 'בלי כרטיס'
 
 
+# Who may use the service today, in SQL - the same rule as store.authorization (a paid plan until its date, a
+# deposit while it has a balance, a trial until its date, free always). Used by both the summary and its filters.
+VALID_SQL = ("((s.status='active' AND s.plan='free') OR (s.status='active' AND s.plan='prepaid' AND COALESCE(s.balance,0)>0)"
+             " OR (s.status='active' AND s.plan NOT IN ('free','prepaid') AND (s.expires IS NULL OR s.expires>=:today))"
+             " OR (s.status='trial' AND s.expires IS NOT NULL AND s.expires>=:today))")
+EXPIRED_SQL = ("((s.status='trial' AND s.expires IS NOT NULL AND s.expires<:today) OR (s.status='active' AND "
+               "s.plan NOT IN ('free','prepaid') AND s.expires IS NOT NULL AND s.expires<:today) OR "
+               "(s.status='active' AND s.plan='prepaid' AND COALESCE(s.balance,0)<=0))")
+UNSTARTED_SQL = "(s.status='trial' AND s.expires IS NULL)"
+SUMMARY_PLANS = ('monthly', 'annual', 'prepaid', 'free', 'trial')
+SUMMARY_FILTERS = {'valid': 'בתוקף', **{'valid_' + k: 'בתוקף - ' + store.PLANS[k] for k in SUMMARY_PLANS},
+                   'expired': 'פג תוקף', 'unstarted': 'לא התחילו ניסיון'}
+
+
+def summary_filter(status):
+    """(SQL condition, params) for a summary filter, or None."""
+    if status == 'valid':
+        return VALID_SQL, {}
+    if status.startswith('valid_') and status[6:] in SUMMARY_PLANS:
+        return VALID_SQL + ' AND s.plan=:plan', {'plan': status[6:]}
+    if status == 'expired':
+        return EXPIRED_SQL, {}
+    if status == 'unstarted':
+        return UNSTARTED_SQL, {}
+    return None
+
+
 def list_page(cfg, con, q, day):
     term = q.get('q', [''])[0].strip()
     status = q.get('status', [''])[0]
     pg = max(1, int(q.get('p', ['1'])[0] or 1))
-    where, args = [], []
+    where, args = [], {'today': day.isoformat()}
     if term:
         digits = store.norm_phone(term)
-        where.append('(s.name LIKE ? OR s.main_phone LIKE ? OR s.id IN '
-                     '(SELECT subscriber_id FROM phones WHERE phone LIKE ?) OR s.legacy_id=?)')
-        args += [f'%{term}%', f'%{digits or term}%', f'%{digits or term}%', term]
-    if status == 'expired':
-        where.append("((s.status='trial' AND s.expires IS NOT NULL AND s.expires<?) OR (s.status='active' AND "
-                     "s.plan NOT IN ('free','prepaid') AND s.expires IS NOT NULL AND s.expires<?) OR "
-                     "(s.status='active' AND s.plan='prepaid' AND COALESCE(s.balance,0)<=0))")
-        args += [day.isoformat(), day.isoformat()]
+        where.append('(s.name LIKE :t1 OR s.main_phone LIKE :t2 OR s.id IN '
+                     '(SELECT subscriber_id FROM phones WHERE phone LIKE :t2) OR s.legacy_id=:t3)')
+        args.update(t1=f'%{term}%', t2=f'%{digits or term}%', t3=term)
+    sf = summary_filter(status)
+    if sf:
+        where.append(sf[0])
+        args.update(sf[1])
     elif status in store.STATUSES:
-        where.append('s.status=?')
-        args.append(status)
+        where.append('s.status=:status')
+        args['status'] = status
     w = ('WHERE ' + ' AND '.join(where)) if where else ''
     sort = q.get('sort', ['id'])[0]
     sort = sort if sort in LIST_SORTS else 'id'
@@ -329,22 +355,25 @@ def list_page(cfg, con, q, day):
     order = f"{LIST_SORTS[sort][1]} {'DESC' if desc else 'ASC'}, s.id DESC"
     total = con.execute(f'SELECT COUNT(*) FROM subscribers s {w}', args).fetchone()[0]
     rows = con.execute(f'SELECT s.*, (SELECT COUNT(*) FROM phones p WHERE p.subscriber_id=s.id) AS nph '
-                       f'FROM subscribers s {w} ORDER BY {order} LIMIT ? OFFSET ?',
-                       args + [PAGE_SIZE, (pg - 1) * PAGE_SIZE]).fetchall()
-    # the summary counts only subscribers who may use the service today (store.authorization: a paid plan
-    # until its date, a deposit while it has a balance, a trial until its date, free always), by plan.
-    # Imported trials that never started (no date yet: their 7 days start with their first call) are apart.
-    valid, n_expired, n_unstarted = {}, 0, 0
-    for r in con.execute('SELECT status, plan, expires, balance FROM subscribers'):
-        if r['status'] == 'trial' and not r['expires']:
-            n_unstarted += 1
-        elif store.authorization(r, day)[0]:
-            valid[r['plan']] = valid.get(r['plan'], 0) + 1
-        elif r['status'] in ('active', 'trial'):
-            n_expired += 1
+                       f'FROM subscribers s {w} ORDER BY {order} LIMIT :lim OFFSET :off',
+                       {**args, 'lim': PAGE_SIZE, 'off': (pg - 1) * PAGE_SIZE}).fetchall()
+    # the summary: subscribers who may use the service today, per plan; expired and never-started trials apart.
+    # Every number links to the list filtered the same way (summary_filter), so the counts always match.
+    today = {'today': day.isoformat()}
+    valid = dict(con.execute(f'SELECT s.plan, COUNT(*) FROM subscribers s WHERE {VALID_SQL} GROUP BY s.plan',
+                             today).fetchall())
+    n_expired = con.execute(f'SELECT COUNT(*) FROM subscribers s WHERE {EXPIRED_SQL}', today).fetchone()[0]
+    n_unstarted = con.execute(f'SELECT COUNT(*) FROM subscribers s WHERE {UNSTARTED_SQL}').fetchone()[0]
     trs = []
     for r in rows:
-        expired = r['expires'] and r['expires'] < day.isoformat() and r['plan'] != 'free'
+        if r['plan'] == 'prepaid':  # a deposit is valid while it has a balance: its date does not matter
+            bal = store.balance(r)
+            expired = r['status'] != 'active' or bal <= 0
+            until = 'יתרה ' + money(bal / 100)
+        else:
+            expired = r['status'] in ('cancelled', 'disabled') or (
+                r['expires'] and r['expires'] < day.isoformat() and r['plan'] != 'free')
+            until = fmt_date(r['expires'])
         secs = f"{r['noise_seconds']:g} שנ'" if r['noise_seconds'] else ''
         gap = E(store.gap_name(r['alert_gap'])) if r['alert_gap'] else ''
         ring = f"{r['ring_seconds']} שנ'" if r['ring_seconds'] else ''
@@ -353,11 +382,11 @@ def list_page(cfg, con, q, day):
             f"<td><a href='/admin/sub/{r['id']}'>{E(r['main_phone'])}</a></td><td>{r['nph'] or ''}</td>"
             f"<td><span class='pill {r['status']}'>{E(store.STATUSES.get(r['status'], r['status']))}</span></td>"
             f"<td>{E(store.PLANS.get(r['plan'], r['plan']))}</td>"
-            f"<td class='{'exp' if expired else ''}'>{fmt_date(r['expires'])}</td>"
+            f"<td class='{'exp' if expired else ''}'>{until}</td>"
             f"<td>{E(r['alert_phone'] or '')}</td>"
             f"<td>{r['noise_threshold'] or ''}</td><td>{secs}</td><td>{gap}</td><td>{ring}</td>"
             f"<td>{renew_label(r)}</td></tr>")
-    stat_opts = {'': 'הכל', **store.STATUSES, 'expired': 'פג תוקף'}
+    stat_opts = {'': 'הכל', **store.STATUSES, **SUMMARY_FILTERS}
     nav = ''
     pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
     base = urllib.parse.urlencode({'q': term, 'status': status, 'sort': sort, 'dir': 'desc' if desc else 'asc'})
@@ -369,9 +398,12 @@ def list_page(cfg, con, q, day):
         nav = ' '.join(
             f"<a class='btn{'' if i == pg else ' btn2'}' href='/admin?{base}&p={i}'>{i}</a>"
             for i in range(max(1, pg - 5), min(pages, pg + 5) + 1))
-    summary = (f"<b>בתוקף: {sum(valid.values())}</b> · "
-               + ' · '.join(f'{E(store.PLANS[k])}: {valid.get(k, 0)}' for k in ('monthly', 'annual', 'prepaid', 'free', 'trial'))
-               + f" · <a href='/admin?status=expired'>פג תוקף: {n_expired}</a> · לא התחילו ניסיון: {n_unstarted}")
+    def link(key, text, n):
+        sel = " style='font-weight:700;text-decoration:underline'" if key == status else ''
+        return f"<a href='/admin?status={key}'{sel}>{E(text)}: {n}</a>"
+    summary = ' · '.join([link('valid', 'בתוקף', sum(valid.values()))]
+                         + [link('valid_' + k, store.PLANS[k], valid.get(k, 0)) for k in SUMMARY_PLANS]
+                         + [link('expired', 'פג תוקף', n_expired), link('unstarted', 'לא התחילו ניסיון', n_unstarted)])
     return page('מנויים', f"""<div class="card"><form class="row" method="get" action="/admin">
 <label>חיפוש (שם / טלפון)<input name="q" value="{E(term)}"></label>
 <label>סטטוס<select name="status">{options(stat_opts, status)}</select></label>

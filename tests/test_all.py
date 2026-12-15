@@ -2185,6 +2185,25 @@ class EarlyHangupMessageTests(Base):
                              "VALUES('0529999999','trial','trial',0,0)")
         self.assertIn('לא התחילו ניסיון: 1', admin.list_page(self.cfg, self.con, {}, DAY))
 
+    def test_summary_filters_match_counts_and_deposit_shows_balance(self):
+        with self.con:
+            for phone, plan, status, exp, bal in (('0521111111', 'monthly', 'active', '2099-01-01', None),
+                                                  ('0521111112', 'prepaid', 'active', '2000-01-01', 500),
+                                                  ('0521111113', 'prepaid', 'active', '2099-01-01', 0),
+                                                  ('0521111114', 'annual', 'cancelled', '2099-01-01', None),
+                                                  ('0521111115', 'trial', 'trial', None, None)):
+                self.con.execute('INSERT INTO subscribers(main_phone,plan,status,expires,balance,created,updated) '
+                                 'VALUES(?,?,?,?,?,0,0)', (phone, plan, status, exp, bal))
+        for key, n in (('valid', 2), ('valid_monthly', 1), ('valid_prepaid', 1), ('expired', 1), ('unstarted', 1)):
+            out = admin.list_page(self.cfg, self.con, {'status': [key]}, DAY)
+            self.assertIn(f'{n} תוצאות', out, key)
+            self.assertIn(f"href='/admin?status={key}'", out)
+        out = admin.list_page(self.cfg, self.con, {'status': ['valid_prepaid']}, DAY)
+        self.assertIn('יתרה 5 ₪', out)
+        self.assertNotIn("class='exp'", out)
+        out = admin.list_page(self.cfg, self.con, {'status': ['cancelled']}, DAY)
+        self.assertIn("<td class='exp'>01/01/2099</td>", out)  # cancelled: red even with a future date
+
     def test_monthly_payments_summary(self):
         t = time.mktime((2026, 11, 15, 12, 0, 0, 0, 0, -1))
         with self.con:
