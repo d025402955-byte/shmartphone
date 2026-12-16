@@ -364,9 +364,20 @@ def fetch_recording(cfg, file_id):
     url = cfg.get('files_url', 'https://api.tlivr.com/ivrFilesApi.php')
     data = urllib.parse.urlencode({'action': 'fileDownload', 'audio': file_id, 'apiKey': cfg['api_key']}).encode()
     req = urllib.request.Request(url, data=data, headers={'User-Agent': 'curl/8.5.0'}, method='POST')
-    with urllib.request.build_opener(_NoRedirect()).open(req, timeout=60) as resp:
-        body = resp.read(30 * 1024 * 1024)
-        ctype = resp.headers.get('Content-Type', '')
+    try:
+        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=60) as resp:
+            body = resp.read(30 * 1024 * 1024)
+            ctype = resp.headers.get('Content-Type', '')
+    except urllib.error.HTTPError as e:
+        # Since Dec 2026 Technoline answers with a redirect to a signed storage link (https, valid an hour).
+        # Follow it with a plain GET: the API key is not sent on.
+        loc = e.headers.get('Location', '') if e.code in (301, 302, 303, 307, 308) else ''
+        if not loc.startswith('https://'):
+            raise
+        req = urllib.request.Request(loc, headers={'User-Agent': 'curl/8.5.0'})
+        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=60) as resp:
+            body = resp.read(30 * 1024 * 1024)
+            ctype = resp.headers.get('Content-Type', '')
     if 'json' in ctype or body[:1] == b'{':
         raise RuntimeError('download failed: ' + body[:200].decode('utf-8', 'replace'))
     return body
