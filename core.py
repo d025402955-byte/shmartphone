@@ -406,6 +406,30 @@ def copy_message_file(cfg, msg_row, api=files_api):
     return '' if (r or {}).get('status') == 'OK' else 'copy: ' + json.dumps(r, ensure_ascii=False)[:150]
 
 
+def delete_message_files(cfg, msg_row, api=files_api):
+    """Delete a message's recording from Technoline: the file in messages_folder and its copy in
+    messages_copy_folder (the copy keeps the file name). Returns how many files were deleted.
+    Raises RuntimeError when a file is still listed after the delete."""
+    def stem(n):
+        return str(n or '').rsplit('.', 1)[0]
+    fid, fname = msg_row['file_id'], stem(msg_row['file_name'])
+    deleted = 0
+    for folder, by_ivr in ((cfg.get('messages_folder'), True), (cfg.get('messages_copy_folder'), False)):
+        if not folder:
+            continue
+        match = lambda f: (by_ivr and fid and f.get('ivrName') == fid) or (fname and stem(f.get('name')) == fname)
+        ids = [str(f['id']) for f in api(cfg, 'filesList', extensionId=str(folder)) or [] if match(f)]
+        if not ids:
+            continue
+        for i in ids:
+            api(cfg, 'fileDelete', fileId=i)
+        left = [f for f in api(cfg, 'filesList', extensionId=str(folder)) or [] if str(f.get('id')) in ids]
+        if left:
+            raise RuntimeError(f'Technoline did not delete {len(left)} file(s) in extension {folder}')
+        deleted += len(ids)
+    return deleted
+
+
 def _runpod(t, method, path, body=None):
     req = urllib.request.Request(f"https://api.runpod.ai/v2/{t['endpoint_id']}/{path}",
                                  data=json.dumps(body).encode() if body is not None else None, method=method,

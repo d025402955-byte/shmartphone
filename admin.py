@@ -629,7 +629,25 @@ def monthly_summary(con):
 <th>סה"כ</th><th>ממתין</th></tr>{''.join(trs) or '<tr><td colspan=7 class=muted>אין תשלומים</td></tr>'}</table></div></div>"""
 
 
-def activity_page(cfg, con):
+HANDLING_CHOICES = ['חדש', 'בטיפול', 'ממתין לחזרה', 'טופל']
+
+
+def message_row(cfg, m):
+    """One customer-service message: details, a handling note the admin can edit, and delete."""
+    sub = f"<a href=/admin/sub/{m['subscriber_id']}>#{m['subscriber_id']}</a>" if m['subscriber_id'] else ''
+    play = f"<a href=/admin/msg/{m['id']}.mp3>האזנה</a>" if m['file_id'] else ''
+    hand = (f"<form class='row' method='post' action='/admin/msg/{m['id']}/handling'>{hidden(cfg)}"
+            f"<input name='handling' list='handling-choices' value='{E(m['handling'] or '')}' placeholder='מצב הטיפול'"
+            f" maxlength='200'><button class='btn2'>שמירה</button></form>")
+    dele = (f"<form method='post' action='/admin/msg/{m['id']}/delete' "
+            f"onsubmit=\"return confirm('למחוק את ההודעה? היא תימחק גם מטכנוליין')\">{hidden(cfg)}"
+            f"<button class='danger'>מחיקה</button></form>")
+    return (f"<tr><td>{fmt_ts(m['created'])}</td><td>{E(m['phone'] or '')}</td><td>{sub}</td>"
+            f"<td>{int(m['duration'] or 0)} שנ'</td><td>{E(m['state'])}</td><td>{hand}</td><td>{play}</td>"
+            f"<td>{dele}</td></tr>")
+
+
+def activity_page(cfg, con, msg=None, err=None):
     live = con.execute("SELECT x.*, s.name, s.main_phone FROM sessions x LEFT JOIN subscribers s ON s.id=x.subscriber_id "
                        "WHERE x.ended IS NULL AND (x.mon_start IS NOT NULL OR x.started>?) "
                        "ORDER BY x.started DESC LIMIT 100",
@@ -637,10 +655,7 @@ def activity_page(cfg, con):
     alerts = con.execute("SELECT a.*, s.main_phone FROM alerts a LEFT JOIN subscribers s ON s.id=a.subscriber_id "
                          "ORDER BY a.id DESC LIMIT 100").fetchall()
     msgs = con.execute("SELECT * FROM messages ORDER BY id DESC LIMIT 50").fetchall()
-    ms = ''.join(f"<tr><td>{fmt_ts(m['created'])}</td><td>{E(m['phone'] or '')}</td>"
-                 f"<td>{('<a href=/admin/sub/' + str(m['subscriber_id']) + '>#' + str(m['subscriber_id']) + '</a>') if m['subscriber_id'] else ''}</td>"
-                 f"<td>{int(m['duration'] or 0)} שנ'</td><td>{E(m['state'])}</td>"
-                 f"<td>{('<a href=/admin/msg/' + str(m['id']) + '.mp3>האזנה</a>') if m['file_id'] else ''}</td></tr>" for m in msgs)
+    ms = ''.join(message_row(cfg, m) for m in msgs)
     lv = ''.join(session_row(r) for r in live)
     recent = con.execute('SELECT * FROM sessions WHERE ended IS NOT NULL ORDER BY started DESC LIMIT 200').fetchall()
     rc = ''.join(session_row(r) for r in recent)
@@ -651,11 +666,12 @@ def activity_page(cfg, con):
 {monthly_summary(con)}
 {payments_card(con)}
 <div class="card"><h3>הודעות לשירות הלקוחות</h3><div class="wrap"><table><tr><th>זמן</th><th>מטלפון</th><th>מנוי</th>
-<th>אורך</th><th>מצב</th><th></th></tr>{ms}</table></div></div>
+<th>אורך</th><th>מצב שליחה</th><th>מצב הטיפול</th><th></th><th></th></tr>{ms}</table></div>
+<datalist id="handling-choices">{''.join(f'<option value="{E(c)}">' for c in HANDLING_CHOICES)}</datalist></div>
 <div class="card"><h3>היסטוריית שיחות</h3><p class="muted">200 השיחות האחרונות שהסתיימו</p>
 <div class="wrap"><table>{SESSION_HEAD}{rc}</table></div></div>
 <div class="card"><h3>התראות אחרונות</h3><div class="wrap"><table><tr><th>זמן</th><th>מנוי</th><th>סוג</th><th>אל</th>
-<th>מצב</th><th>תשובה</th></tr>{al}</table></div></div>""")
+<th>מצב</th><th>תשובה</th></tr>{al}</table></div></div>""", msg, err)
 
 
 def import_page(cfg, msg=None, err=None):
@@ -753,7 +769,29 @@ def handle(cfg, con, method, path, query, headers, body, day):
             return html_ok(new_page(cfg, err=str(e)))
         return redirect(f'/admin/sub/{sid}?m=created')
     if parts == ['activity']:
-        return html_ok(activity_page(cfg, con))
+        m = {'deleted': 'ההודעה נמחקה', 'saved': 'מצב הטיפול נשמר'}.get(q.get('m', [''])[0])
+        return html_ok(activity_page(cfg, con, msg=m))
+    if (method == 'POST' and len(parts) == 3 and parts[0] == 'msg' and parts[1].isdigit()
+            and parts[2] in ('handling', 'delete')):
+        m = con.execute('SELECT * FROM messages WHERE id=?', (int(parts[1]),)).fetchone()
+        if not m:
+            return 404, 'text/plain', b'not found', {}
+        if parts[2] == 'handling':
+            text = (f.get('handling') or '').strip()[:200] or None
+            with con:
+                con.execute('UPDATE messages SET handling=? WHERE id=?', (text, m['id']))
+                store.audit(con, 'message_handling', {'id': m['id'], 'handling': text})
+            return redirect('/admin/activity?m=saved')
+        import core
+        try:
+            n = core.delete_message_files(cfg, m)
+        except Exception as e:
+            return html_ok(activity_page(cfg, con, err=f'המחיקה מטכנוליין נכשלה, ההודעה לא נמחקה: {e}'))
+        with con:
+            con.execute('DELETE FROM messages WHERE id=?', (m['id'],))
+            store.audit(con, 'message_delete', {'id': m['id'], 'phone': m['phone'], 'created': m['created'],
+                                                'technoline_files': n})
+        return redirect('/admin/activity?m=deleted')
     if len(parts) == 2 and parts[0] == 'msg' and parts[1].endswith('.mp3') and parts[1][:-4].isdigit():
         m = con.execute('SELECT * FROM messages WHERE id=?', (int(parts[1][:-4]),)).fetchone()
         if not m or not m['file_id']:

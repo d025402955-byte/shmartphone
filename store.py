@@ -125,6 +125,8 @@ MIGRATIONS = {
     'noise_events': [('file_name', 'TEXT'), ('folder', 'TEXT'), ('file_url', 'TEXT')],
     # pending: 1 = opened before Nedarim showed the charge, 2 = never shown and undone; undo: the state to restore
     'payments': [('pending', 'INTEGER'), ('undo', 'TEXT')],
+    # handling: what was done with the message, written by hand in the admin page (free text)
+    'messages': [('handling', 'TEXT')],
     'subscribers': [('billing', 'TEXT'), ('keva_id', 'TEXT'), ('balance', 'INTEGER'), ('alert_mode', 'TEXT'),
                     ('alert_extra', 'TEXT'), ('alert_backup', 'TEXT'), ('trial_renewed', 'REAL'),
                     ('keva_frozen', 'REAL'), ('card_last', 'TEXT'), ('renew_off', 'REAL'),

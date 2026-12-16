@@ -593,6 +593,46 @@ class AdminTests(Base):
         st, *_ = self.post(f'/admin/sub/{sid}/action', op='delete')
         self.assertIsNone(store.find_by_phone(self.con, '0521234567'))
 
+    def test_message_handling_and_delete(self):
+        self.cfg.update({'messages_folder': '12116', 'messages_copy_folder': '12101', 'api_key': 'k'})
+        with self.con:
+            mid = self.con.execute("INSERT INTO messages(phone,file_id,file_name,duration,created,state) "
+                                   "VALUES('0521234567','abc','msg_x',5,1,'emailed')").lastrowid
+        st, _, _, hdr = self.post(f'/admin/msg/{mid}/handling', handling='בטיפול')
+        self.assertEqual((st, hdr['Location']), (303, '/admin/activity?m=saved'))
+        out = admin.activity_page(self.cfg, self.con)
+        self.assertIn("value='בטיפול'", out)
+        self.assertIn(f'/admin/msg/{mid}/delete', out)
+        files = {'12116': [{'id': 7, 'name': 'msg_x.wav', 'ivrName': 'abc'}, {'id': 8, 'name': 'o', 'ivrName': 'z'}],
+                 '12101': [{'id': 9, 'name': 'msg_x', 'ivrName': 'q'}]}
+        calls = []
+
+        def api(cfg, action, **kw):
+            calls.append((action, kw))
+            if action == 'filesList':
+                return list(files[kw['extensionId']])
+            for fo in files.values():
+                fo[:] = [f for f in fo if str(f['id']) != kw['fileId']] if 'stuck' not in kw['fileId'] else fo
+            return {'status': 'OK'}
+        self.assertEqual(core.delete_message_files(self.cfg, {'file_id': 'abc', 'file_name': 'msg_x'}, api), 2)
+        self.assertEqual([c[1]['fileId'] for c in calls if c[0] == 'fileDelete'], ['7', '9'])
+        self.assertEqual(files['12116'], [{'id': 8, 'name': 'o', 'ivrName': 'z'}])
+        files['12116'].append({'id': 'stuck', 'name': 'msg_y', 'ivrName': 'y'})
+        with self.assertRaises(RuntimeError):
+            core.delete_message_files(self.cfg, {'file_id': 'y', 'file_name': 'msg_y'}, api)
+        orig = core.delete_message_files
+        core.delete_message_files = lambda cfg, row: (_ for _ in ()).throw(RuntimeError('boom'))
+        try:
+            st, _, out, _ = self.post(f'/admin/msg/{mid}/delete')
+            self.assertIn('נכשלה', out.decode())
+            self.assertIsNotNone(self.con.execute('SELECT 1 FROM messages WHERE id=?', (mid,)).fetchone())
+            core.delete_message_files = lambda cfg, row: 2
+            st, _, _, hdr = self.post(f'/admin/msg/{mid}/delete')
+        finally:
+            core.delete_message_files = orig
+        self.assertEqual((st, hdr['Location']), (303, '/admin/activity?m=deleted'))
+        self.assertIsNone(self.con.execute('SELECT 1 FROM messages WHERE id=?', (mid,)).fetchone())
+
     def test_csrf_and_escaping(self):
         st, *_ = self.post('/admin/new', csrf='bad', main_phone='0521234567')
         self.assertEqual(st, 403)
