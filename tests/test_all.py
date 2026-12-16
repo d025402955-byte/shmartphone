@@ -2023,6 +2023,26 @@ class VoicemailTests(Base):
         with self.con:
             r = call(menu='0', own='1', vnav='7')
         self.assertEqual(self.con.execute('SELECT state FROM messages').fetchone()[0], 'deleted')
+        with self.con:  # key 5: call a number typed on the keypad
+            call(menu='0')
+        with self.con:
+            r = call(menu='0', own='5')
+        self.assertEqual((r[0]['name'], r[0]['skipKey']), ('odial', '*'))
+        with self.con:
+            r = call(menu='0', own='5', odial='123')
+        self.assertEqual(r[0]['name'], 'odial')
+        self.assertIn('לא תקין', r[0]['files'][0]['text'])
+        with self.con:
+            r = call(menu='0', own='5', odial='0521112222')
+        self.assertEqual((r[-1]['type'], r[-1]['dialPhone']), ('simpleRouting', '0521112222'))
+        with self.con:
+            r = call(menu='0', own='5', odial='0521112222', oroute='ANSWERED')  # back to the owner's menu
+        self.assertEqual(r[0]['name'], 'own')
+        with self.con:
+            call(menu='0', own='5')
+        with self.con:
+            r = call(menu='0', own='5', odial='SKIP')
+        self.assertEqual(r[0]['name'], 'own')
 
     def test_owner_hears_the_summary(self):
         now = time.time()

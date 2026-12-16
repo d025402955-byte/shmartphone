@@ -122,7 +122,10 @@ TEXTS = {
                      'לטעינת פיקדון התקשרו מהטלפון הרשום, הקישו 4, אחר כך 5, ואחר כך 3.',
     'vm_none': 'אין הודעות.',
     'owner_menu': 'לשמיעת ההודעות הקישו 1. לסיכום של 24 השעות האחרונות הקישו 2. '
-                  'למעבר לתפריט שמרטף הקישו 3.',
+                  'למעבר לתפריט שמרטף הקישו 3. להוצאת שיחה למספר שתקישו הקישו 5.',
+    'od_ask': 'הקישו את מספר הטלפון שאליו תרצו להתקשר, ובסיומו סולמית. לחזרה לתפריט הקישו כוכבית.',
+    'od_bad': 'המספר שהוקש לא תקין.',
+    'od_dialing': 'מחייגים.',
     'owner_box': 'לשמיעת ההודעות שהושארו בקו',
     'owner_box_key': 'הקישו 4.',
     'owner_end': 'לסיום הקישו 0.',
@@ -483,6 +486,8 @@ class Call:
             'ym_nav': ('ynav', self.on_ym_nav),
             'ym_route': ('yroute', lambda _r: self.ym_play(self.data.get('yidx', 0) + 1)),
             'own_menu': ('own', self.on_owner_menu),
+            'own_dial': ('odial', self.on_owner_dial),
+            'own_route': ('oroute', lambda _r: self.owner_menu()),
             'vm_route': ('vroute', lambda _r: self.vm_play(self.data.get('vidx', 0) + 1)),
             'act_conf': ('aconf', self.on_act_conf), 'act_more': ('amore', self.on_act_more),
             'act_num': ('anum', self.on_act_num), 'par_menu': ('pmenu', self.on_parent_menu),
@@ -1413,6 +1418,8 @@ class Call:
             return self.owner_menu(' '.join(report.spoken_summary(self.con, self.now)))
         if key == '4' and __import__('yemotbox').box(self.cfg):
             return self.ym_list()
+        if key == '5':
+            return self.owner_dial()
         url = self.cfg.get('owner_proxy_url')
         if key == '3' and url:  # hand the call to another IVR on this server, without a Technoline extension
             self.data['proxy'] = url
@@ -1425,6 +1432,27 @@ class Call:
             return [{'type': 'goTo', 'goTo': str(box)}]
         self.save(None)
         return hangup(self.cfg, t(self.cfg, 'goodbye'))
+
+    def owner_dial(self, prefix=None):
+        """Owner's menu, key 5: call any number typed on the keypad."""
+        self.save('own_dial')
+        return [{**ask('odial', [prefix, t(self.cfg, 'od_ask')], mx=15, mn=1, timeout=10), 'skipKey': '*',
+                 'skipValue': 'SKIP'}]
+
+    def on_owner_dial(self, value):
+        if not self.data.get('vm_ok'):  # only after reaching the owner's menu in this call
+            return self.voicemail()
+        if value in ('SKIP', '', 'ERROR', 'TIMEOUT'):
+            return self.owner_menu()
+        phone = store.norm_phone(value)
+        if not store.valid_phone(phone):
+            return self.owner_dial(t(self.cfg, 'od_bad'))
+        store.audit(self.con, 'owner_dial', {'phone': phone, 'from': self.phone})
+        self.save('own_route')
+        return [say(t(self.cfg, 'od_dialing')),
+                {'type': 'simpleRouting', 'name': 'oroute', 'dialPhone': phone,
+                 'displayNumber': str(self.cfg.get('pbx_number') or ''), 'routingMusic': 'no',
+                 'ringSec': 40, 'limit': ''}]
 
     def vm_list(self):
         rows = self.con.execute("SELECT id, state FROM messages WHERE (file_id IS NOT NULL OR file_name IS NOT NULL) "
