@@ -112,6 +112,22 @@ def handle_event(cfg, con, ev, header_event, now=None):
     return 200, 'queued' if state == 'pending' else 'cooldown'
 
 
+MISSED_WAIT = 20  # seconds the PBX gets to send 'disconnected' after the call itself ended
+MISSED_WINDOW = 600  # older calls are left alone: the alert would no longer help
+
+
+def missed_disconnects(cfg, con, now=None):
+    """The PBX reported the end of a monitored call but not the monitor's 'disconnected' event (happened on
+    2026-12-20 and 21), so the parent was never told. Handle it here as if the event had come; if it still comes
+    later, its alert is a duplicate and is dropped. Returns [(room_id, message)]."""
+    now = now or time.time()
+    rows = con.execute("SELECT call_id, room_id FROM sessions WHERE status='monitoring' AND mon_start IS NOT NULL "
+                       'AND ended BETWEEN ? AND ?', (now - MISSED_WINDOW, now - MISSED_WAIT)).fetchall()
+    return [(r['room_id'], handle_event(cfg, con, {
+        'event': 'disconnected', 'num': cfg.get('pbx_number'), 'time': now, 'callId': r['call_id'],
+        'roomId': r['room_id'], 'reason': 'no_event'}, 'disconnected', now)[1]) for r in rows]
+
+
 def settle(cfg, con, call_id, now=None):
     """Charge a finished prepaid session; when the deposit is used up, queue one 'balance' alert.
     Returns 'empty' when the balance is exhausted, else ''."""

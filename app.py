@@ -199,6 +199,17 @@ def alert_worker(cfg, wake):
     report_retry = 0
     while True:
         try:
+            con = store.connect(cfg['db_path'])
+            try:
+                with con:
+                    missed = core.missed_disconnects(cfg, con)
+            finally:
+                con.close()
+            for room, msg in missed:
+                print('MISSED_DISCONNECT', room, msg, flush=True)
+        except Exception as e:
+            print('MISSED_DISCONNECT_ERROR', repr(e)[:300], flush=True)
+        try:
             while core.process_one(cfg, cfg['db_path']):
                 pass
         except Exception as e:

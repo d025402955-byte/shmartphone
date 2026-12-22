@@ -400,6 +400,27 @@ class EventTests(Base):
                                                     ('noise', 'skipped', '0501112222'),
                                                     ('disconnected', 'pending', '0501112222')])
 
+    def test_disconnect_without_event_still_alerts_once(self):
+        self.room = f's{self.start()}-0521234567'
+        self.ev('monitorStart')
+        now = time.time()
+        call = self.con.execute("SELECT call_id FROM sessions WHERE status='monitoring'").fetchone()[0]
+        count = lambda: self.con.execute("SELECT COUNT(*) FROM alerts WHERE kind='disconnected'").fetchone()[0]
+        self.assertEqual(core.missed_disconnects(self.cfg, self.con, now + 60), [])  # the call is still open
+        self.con.execute('UPDATE sessions SET ended=? WHERE call_id=?', (now, call))
+        self.assertEqual(core.missed_disconnects(self.cfg, self.con, now + 5), [])  # the event may still come
+        self.assertEqual(core.missed_disconnects(self.cfg, self.con, now + 3600), [])  # too old to help
+        self.assertEqual([m for _, m in core.missed_disconnects(self.cfg, self.con, now + 25)], ['queued'])
+        self.assertEqual(core.missed_disconnects(self.cfg, self.con, now + 30), [])
+        self.assertEqual(self.ev('disconnected', reason='hangup'), (200, 'duplicate'))  # the late event
+        self.assertEqual(count(), 1)
+
+    def test_no_second_alert_after_a_normal_disconnect(self):
+        self.room = f's{self.start()}-0521234567'
+        self.ev('monitorStart')
+        self.ev('disconnected', reason='hangup')
+        self.assertEqual(core.missed_disconnects(self.cfg, self.con, time.time() + 25), [])
+
     def test_rejects_bad_events(self):
         sid = self.start()
         self.room = f's{sid}-0521234567'
