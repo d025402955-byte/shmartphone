@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import admin  # noqa: E402
@@ -13,6 +14,7 @@ import core  # noqa: E402
 import importer  # noqa: E402
 import ivr  # noqa: E402
 import nedarim  # noqa: E402
+import referral  # noqa: E402
 import report  # noqa: E402
 import store  # noqa: E402
 
@@ -1301,6 +1303,132 @@ class PaymentTests(Base):
         self.assertTrue(nedarim.sync(self.cfg, self.db, fetch=fake, log=lambda *a, **k: None))
         nedarim.sync(self.cfg, self.db, fetch=fake, log=lambda *a, **k: None)
         self.assertEqual(calls, ['50', '60'])
+
+
+class ReferralTests(Base):
+    NOON = time.mktime((2026, 10, 25, 12, 0, 0, 0, 0, -1))  # a Sunday
+
+    def setUp(self):
+        super().setUp()
+        self.cfg['payments'] = {'monthly': 8.9, 'annual': 82, 'referral': True, 'deposits': [10, 20, 50]}
+        self.p = {'PBXphone': '0521234567', 'PBXnum': PBX, 'PBXcallId': 'p1', 'PBXcallStatus': 'CALL'}
+        with self.con:
+            self.sid = store.create_subscriber(self.con, main_phone='0521234567', plan='trial', status='trial',
+                                               expires='2026-11-01')
+            self.ref = store.create_subscriber(self.con, main_phone='0529999999', plan='monthly', status='active',
+                                               expires='2026-11-10', next_charge='2026-11-10')
+
+    def go(self, mode='activate', **k):
+        self.p.update(k)
+        with self.con:
+            return ivr.handle(self.cfg, self.con, dict(self.p), DAY, mode)[0]
+
+    def row(self, sid):
+        return self.con.execute('SELECT * FROM subscribers WHERE id=?', (sid,)).fetchone()
+
+    def run_gifts(self, now=None):
+        referral.run(self.cfg, self.db, now=now or self.NOON, log=lambda *a, **k: None)
+
+    def confirm(self, tid='900'):
+        rows = [{'TransactionId': tid, 'Amount': '8.9', 'Confirmation': '55', 'Groupe': f'תרומה {self.sid}',
+                 'KevaId': '', 'TransactionTime': DAY.strftime('%d/%m/%Y 12:00')}]
+        with self.con:
+            nedarim.apply_transactions(self.cfg, self.con, rows, log=lambda *a, **k: None)
+
+    def test_gift_only_after_nedarim_shows_the_payment_and_once(self):
+        self.go('pay')
+        r = self.go('pay', pplan='1')
+        self.assertEqual((r[0]['name'], r[0]['confirmType'], r[0]['skipKey']), ('ref', 'digits', '#'))
+        r = self.go('pay', ref='0529999999')
+        self.assertIn('ההמלצה נרשמה', spoken(r[0]))
+        self.assertEqual((r[-1]['type'], r[-1]['sum']), ('creditCard', 8.9))
+        self.run_gifts()
+        self.assertEqual(self.row(self.ref)['expires'], '2026-11-10')
+        r = self.go('pay', payment='OK', CONFIRM_payment='55')
+        self.assertIn('חבר מביא חבר', spoken(r[0]))
+        self.run_gifts()
+        self.assertEqual(self.row(self.ref)['expires'], '2026-11-10')  # Nedarim did not show it yet
+        self.confirm()
+        self.run_gifts(self.NOON - 86400)  # Saturday: the month is given, the call waits
+        s = self.row(self.ref)
+        self.assertEqual((s['expires'], s['next_charge'], s['plan']), ('2026-12-10', '2026-12-10', 'monthly'))
+        count = lambda: self.con.execute("SELECT COUNT(*) FROM alerts WHERE kind='referral_notice'").fetchone()[0]
+        self.assertEqual(count(), 0)
+        self.run_gifts()
+        self.run_gifts()
+        self.assertEqual((self.row(self.ref)['expires'], count()), ('2026-12-10', 1))
+        self.assertNotIn('0521234567', self.con.execute(
+            "SELECT payload FROM alerts WHERE kind='referral_notice'").fetchone()[0])
+        self.assertIn('ניתנה', admin.referrals_page(self.cfg, self.con))
+        self.assertIn('חבר מביא חבר: 1', report.build(self.con, now=time.time())[1])
+
+    def test_skip_unknown_and_own_number(self):
+        self.go('pay')
+        self.go('pay', pplan='2')
+        for n in ('0531111111', '0521234567'):  # not registered; their own
+            r = self.go('pay', ref=n)
+            self.assertEqual(r[0]['name'], 'ref')
+            self.assertIn('לא רשום', spoken(r[0]))
+        r = self.go('pay', ref='SKIP')
+        self.assertEqual((r[-1]['type'], r[-1]['sum']), ('creditCard', 82))
+        self.assertIsNone(self.con.execute('SELECT 1 FROM referrals').fetchone())
+
+    def test_deposit_is_asked_too_then_the_deposit_menu(self):
+        self.go('pay')
+        self.assertEqual(self.go('pay', pplan='3')[0]['name'], 'ref')
+        self.assertEqual(self.go('pay', ref='0529999999')[-1]['name'], 'pdep')
+
+    def test_who_paid_before_is_not_asked(self):
+        self.assertTrue(referral.eligible(self.con, self.row(self.sid)))
+        self.assertFalse(referral.eligible(self.con, self.row(self.ref)))
+        with self.con:
+            self.con.execute('UPDATE subscribers SET amount=10 WHERE id=?', (self.sid,))  # paid in the old system
+        self.go('pay')
+        self.assertEqual(self.go('pay', pplan='1')[-1]['type'], 'creditCard')
+
+    def test_undone_payment_gives_nothing(self):
+        self.go('pay')
+        self.go('pay', pplan='1')
+        self.go('pay', ref='0529999999')
+        self.go('pay', payment='OK', CONFIRM_payment='')
+        self.run_gifts()
+        with self.con:
+            self.assertEqual(store.expire_pending(self.con, now=time.time() + 4 * 3600), 1)
+        self.run_gifts()
+        self.assertEqual(self.row(self.ref)['expires'], '2026-11-10')
+
+    def test_gift_by_kind_of_referrer(self):
+        def give(**f):
+            with self.con:
+                self.con.execute('DELETE FROM referrals')
+                self.con.execute('UPDATE subscribers SET balance=0 WHERE id=?', (self.ref,))
+                self.con.execute(f"UPDATE subscribers SET {','.join(k + '=?' for k in f)} WHERE id=?",
+                                 (*f.values(), self.ref))
+                referral.add(self.con, self.sid, '0529999999', 'admin')
+            self.run_gifts()
+            s = self.row(self.ref)
+            return s['status'], s['plan'], s['expires'], s['balance']
+        self.confirm()
+        self.assertEqual(give(status='active', plan='prepaid', expires=None), ('active', 'prepaid', None, 890))
+        self.assertEqual(give(status='active', plan='annual', expires=None), ('active', 'annual', None, 890))
+        self.assertEqual(give(status='trial', plan='trial', expires='2026-10-01'), ('trial', 'trial', '2026-11-25', 0))
+        self.assertEqual(give(status='disabled', plan='monthly', expires='2026-10-01'),
+                         ('disabled', 'monthly', '2026-10-01', 0))  # waits
+        with self.con:
+            self.con.execute("UPDATE subscribers SET status='active' WHERE id=?", (self.ref,))
+        self.run_gifts()
+        self.assertEqual(self.row(self.ref)['expires'], '2026-11-25')
+
+    def test_admin_adds_and_removes(self):
+        body = lambda **f: urllib.parse.urlencode({'csrf': admin.csrf_token(self.cfg), **f}).encode()
+        h = {'Content-Type': 'application/x-www-form-urlencoded'}
+        post = lambda **f: admin.handle(self.cfg, self.con, 'POST', f'/admin/sub/{self.sid}/action', '', h, body(**f), DAY)
+        self.assertIn('לא רשום', post(op='add_referral', phone='0531111111')[2].decode())
+        self.assertEqual(post(op='add_referral', phone='0529999999')[0], 303)
+        self.assertIn('0529999999', admin.sub_page(self.cfg, self.con, self.sid))
+        self.assertEqual(post(op='del_referral')[0], 303)
+        self.assertIsNone(self.con.execute('SELECT 1 FROM referrals').fetchone())
+        self.assertEqual(admin.handle(self.cfg, self.con, 'GET', '/admin/referrals', '', {}, b'', DAY)[0], 200)
 
 
 class ReconnectTests(Base):

@@ -30,6 +30,7 @@ import urllib.request
 
 import nedarim
 import niqqud
+import referral
 import store
 
 MODES = ('menu', 'activate', 'listen', 'info', 'phones', 'verify', 'account', 'message', 'history', 'pay', 'reconnect', 'alert', 'stop', 'voicemail', 'parent', 'remote')
@@ -250,6 +251,12 @@ TEXTS = {
     'pay_menu': 'למנוי חודשי ב-{monthly} שקלים לחודש, בהוראת קבע באשראי, הקישו 1. '
                 'למנוי שנתי ב-{annual} שקלים, בתשלום אחד, הקישו 2.',
     'pay_active': 'המנוי שלכם כבר פעיל{until}, ואין צורך להצטרף שוב. אם בכל זאת תרצו לשלם:',
+    # payments.referral: a new subscriber names who recommended the service, before the first payment
+    'ref_ask': 'אם חבר המליץ לכם על שְׁמַרְטַפוֹן, הקישו את מספר הטלפון שלו, ובסיומו סולמית, והוא יקבל חודש מתנה. '
+               'אם לא, הקישו סולמית.',
+    'ref_unknown': 'המספר הזה לא רשום אצלנו כמנוי.',
+    'ref_saved': 'תודה, ההמלצה נרשמה.',
+    'ref_promo': 'חבר מביא חבר: על כל חבר שמצטרף ומקיש את המספר שלכם לפני התשלום, תקבלו חודש מתנה.',
     'pay_card_intro': 'נעבור עכשיו להקשת פרטי כרטיס האשראי.',
     'pay_failed': 'התשלום לא הושלם. אפשר לנסות שוב בכל עת.',
     'pay_ok_monthly': 'תודה. המנוי החודשי הופעל, והוא בתוקף עד {date}. החיוב יתחדש מדי חודש.',
@@ -474,6 +481,7 @@ class Call:
             'recording': ('rec', self.on_record), 'his_nav': ('hnav', self.on_history_nav),
             'his_sub': ('hsub', self.on_history_sub), 'pay_plan': ('pplan', self.on_pay_plan),
             'paying': ('payment', self.on_payment), 'rc_pick': ('rcon', self.on_reconnect),
+            'ref_num': ('ref', self.on_referrer),
             'pay_saved': ('psav', self.on_pay_saved), 'pay_dep_card': ('pdc', self.on_deposit_card),
             'renew_cancel': ('rcx', self.on_renew_cancel), 'set_menu': ('setm', self.on_settings_menu),
             'set_sens': ('sens', self.on_set_sensitivity), 'set_gap': ('sgap', self.on_set_gap),
@@ -533,14 +541,14 @@ class Call:
             # once per call into the main menu (not alert calls): welcome, the free-week offer, how often alerts come
             self.data['welcomed'] = True
             gap = int(float(self.cfg.get('alert_cooldown', 120)) // 60)
-            intro = [t(self.cfg, 'menu_welcome'), t(self.cfg, 'menu_promo'),
+            intro = [t(self.cfg, 'menu_welcome'), t(self.cfg, 'menu_promo'), self.ref_promo(),
                      t(self.cfg, 'menu_alerts_note', gap={1: 'דקה', 2: 'שתי דקות'}.get(gap, f'{gap} דקות'))]
         # The intro is part of the menu itself, so a key pressed while it plays is taken at once. It plays once
         # (times=1); with no key the menu then repeats without it (see on_menu).
         self.data['intro_pending'] = bool(intro)
         self.save('menu')
         files = [{'text': x} for x in ([prefix] if isinstance(prefix, str) else (prefix or [])) if x]
-        files += [{'text': x} for x in intro] + [{'text': t(self.cfg, 'menu')}]
+        files += [{'text': x} for x in intro if x] + [{'text': t(self.cfg, 'menu')}]
         return [{'type': 'simpleMenu', 'name': 'menu', 'enabledKeys': ','.join(MENU_KEYS), 'times': 1 if intro else 3,
                  'timeout': 7, 'errorReturn': 'ERROR', 'files': files}]
 
@@ -1953,7 +1961,7 @@ class Call:
         sub = self.con.execute('SELECT * FROM subscribers WHERE id=?', (sub['id'],)).fetchone()
         bal = store.balance(sub)
         return hangup(self.cfg, t(self.cfg, 'pay_ok_deposit', amount=self.money(bal / 100),
-                                  time=self.say_minutes(bal // self.per_minute())), t(self.cfg, 'pay_next'))
+                                  time=self.say_minutes(bal // self.per_minute())), t(self.cfg, 'pay_next'), self.ref_promo())
 
     def on_pay_saved(self, key):
         sub, _, err = self.subscriber(allow_inactive=True)
@@ -1986,12 +1994,44 @@ class Call:
                                    transaction_id=str(r.get('TransactionId') or r.get('ID') or '') or None, day=self.day)
         sub = self.con.execute('SELECT * FROM subscribers WHERE id=?', (sub['id'],)).fetchone()
         return hangup(self.cfg, t(self.cfg, 'pay_ok_saved', date=say_date(new.isoformat() if new else sub['expires'])),
-                      t(self.cfg, 'pay_next'))
+                      t(self.cfg, 'pay_next'), self.ref_promo())
+
+    # ----- friend brings a friend (referral.py) -----
+    def ref_promo(self):
+        return t(self.cfg, 'ref_promo') if referral.enabled(self.cfg) else None
+
+    def ask_referrer(self, key, prefix=None):
+        """Asked once per call, between choosing a plan (`key`) and paying."""
+        self.data['ref_key'] = key
+        self.save('ref_num')
+        return [ask('ref', [prefix, t(self.cfg, 'ref_ask')], mx=10, mn=9, timeout=6, confirm='digits', skip=True)]
+
+    def on_referrer(self, value):
+        sub, _, err = self.subscriber(auto_trial=True, allow_inactive=True)
+        if err:
+            return err
+        key = self.data.get('ref_key', '')
+        said = []
+        if value and value.isdigit():  # anything else is a skip: the payment is never held up
+            n = store.norm_phone(value)
+            try:
+                referral.add(self.con, sub['id'], n, 'phone')
+                said = [say(t(self.cfg, 'ref_saved'))]
+            except ValueError:
+                if self.retry():
+                    return self.ask_referrer(key, t(self.cfg, 'ref_unknown'))
+        self.data['ref_done'] = True
+        self.reset_tries()
+        return said + self.on_pay_plan(key)
 
     def on_pay_plan(self, key):
         sub, _, err = self.subscriber(auto_trial=True, allow_inactive=True)
         if err:
             return err
+        if referral.enabled(self.cfg) and not self.data.get('ref_done') and \
+                (key in ('1', '2') or (key == '3' and self.deposits())) and referral.eligible(self.con, sub):
+            self.reset_tries()
+            return self.ask_referrer(key)
         if key == '3' and self.deposits():
             return self.deposit_menu()
         if key not in ('1', '2'):
@@ -2042,7 +2082,7 @@ class Call:
             sub = self.con.execute('SELECT * FROM subscribers WHERE id=?', (sub['id'],)).fetchone()
             bal = store.balance(sub)
             return hangup(self.cfg, t(self.cfg, 'pay_ok_deposit', amount=self.money(bal / 100),
-                                      time=self.say_minutes(bal // self.per_minute())), t(self.cfg, 'pay_next'))
+                                      time=self.say_minutes(bal // self.per_minute())), t(self.cfg, 'pay_next'), self.ref_promo())
         months = 12 if plan == 'annual' else 1
         if confirm:
             new = store.record_payment(self.con, sub['id'], source='phone', months=months, amount=amount,
@@ -2057,7 +2097,7 @@ class Call:
             key = 'pay_ok_auto'
         else:
             key = 'pay_ok_monthly_manual' if plan == 'monthly' and self.manual_keva() else 'pay_ok_' + plan
-        return hangup(self.cfg, t(self.cfg, key, date=until), t(self.cfg, 'pay_next'))
+        return hangup(self.cfg, t(self.cfg, key, date=until), t(self.cfg, 'pay_next'), self.ref_promo())
 
     def on_account_menu(self, key):
         sub, _, err = self.subscriber(allow_inactive=True)

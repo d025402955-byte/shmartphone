@@ -13,6 +13,7 @@ import time
 import urllib.parse
 
 import importer
+import referral
 import store
 
 E = html.escape
@@ -234,7 +235,7 @@ def page(title, body, msg=None, err=None, nav=True):
     if err:
         m += f'<div class="msg err">{E(err)}</div>'
     links = """<a href="/admin">מנויים</a><a href="/admin/new">מנוי חדש</a><a href="/admin/activity">פעילות</a>
-<a href="/admin/import">ייבוא</a><a href="/admin/export.csv">ייצוא CSV</a><a href="/admin/logout">יציאה</a>""" if nav else ''
+<a href="/admin/referrals">חבר מביא חבר</a><a href="/admin/import">ייבוא</a><a href="/admin/export.csv">ייצוא CSV</a><a href="/admin/logout">יציאה</a>""" if nav else ''
     return f"""<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{E(title)} · שמרטפון</title>
 <style>{STYLE}</style></head><body><header><b>שמרטפון · ניהול</b>
@@ -490,6 +491,51 @@ def renew_card(cfg, s, act):
                 f'תזכורת יום לפני. {card}. {act("renew_off", "ביטול המנוי (בלי חיוב נוסף)", "danger")}')
 
 
+def sub_link(sid, phone):
+    return f"<a href='/admin/sub/{sid}'>#{sid} {E(phone or '')}</a>"
+
+
+def referral_card(cfg, con, sid, act):
+    """Who recommended the service to this subscriber, and the friends they brought."""
+    r = con.execute('SELECT r.*, s.main_phone FROM referrals r JOIN subscribers s ON s.id=r.referrer_id '
+                    'WHERE r.subscriber_id=?', (sid,)).fetchone()
+    form = lambda body: f'<form class="row" method="post" action="/admin/sub/{sid}/action">{hidden(cfg)}{body}</form>'
+    if not r:
+        mine = form('<label>הומלץ על ידי (טלפון של מנוי)<input name="phone" inputmode="tel"></label>'
+                    + act('add_referral', 'הוספה'))
+    elif r['granted']:
+        mine = f"<p>הומלץ על ידי {sub_link(r['referrer_id'], r['main_phone'])} · המתנה ניתנה {fmt_ts(r['granted'])}</p>"
+    else:
+        mine = form(f"<p>הומלץ על ידי {sub_link(r['referrer_id'], r['main_phone'])} · המתנה תינתן אחרי התשלום</p>"
+                    + act('del_referral', 'הסרה', 'btn2'))
+    n, given = con.execute('SELECT COUNT(*), COUNT(granted) FROM referrals WHERE referrer_id=?', (sid,)).fetchone()
+    return f'<div class="card"><h3>חבר מביא חבר</h3>{mine}<p class="muted">חברים שהביא: {n} · מתנות שקיבל: {given}</p></div>'
+
+
+def referrals_page(cfg, con):
+    rows = con.execute('SELECT r.*, a.main_phone AS friend, b.main_phone AS referrer, b.status AS rstatus FROM referrals r '
+                       'JOIN subscribers a ON a.id=r.subscriber_id JOIN subscribers b ON b.id=r.referrer_id '
+                       'ORDER BY r.id DESC LIMIT 500').fetchall()
+    total, given = con.execute('SELECT COUNT(*), COUNT(granted) FROM referrals').fetchone()
+
+    def state(r):
+        if r['granted']:
+            return f"ניתנה {fmt_ts(r['granted'])}"
+        if r['rstatus'] not in ('active', 'trial'):
+            return 'ממתינה: הממליץ מבוטל או מושבת'
+        return 'ממתינה לתשלום של החבר'
+    trs = ''.join(f"<tr><td>{fmt_ts(r['created'])}</td><td>{sub_link(r['referrer_id'], r['referrer'])}</td>"
+                  f"<td>{sub_link(r['subscriber_id'], r['friend'])}</td><td>{'ידני' if r['source'] == 'admin' else 'בטלפון'}</td>"
+                  f"<td>{state(r)}</td></tr>" for r in rows)
+    warn = ''.join(f'<p class="exp">{sub_link(sid, phone)} קיבל מתנה על {n} חברים ב-30 הימים האחרונים</p>'
+                   for sid, phone, n in referral.many(con))
+    return page('חבר מביא חבר', f"""<div class="card"><h2>חבר מביא חבר</h2>
+<p>המבצע <b>{'פעיל' if referral.enabled(cfg) else 'כבוי'}</b> · המלצות: {total} · מתנות שניתנו: {given}</p>{warn}
+<p class="muted">להוספת המלצה ידנית: פותחים את המנוי שהצטרף, וממלאים שם את הטלפון של הממליץ.</p>
+<div class="wrap"><table><tr><th>זמן</th><th>הממליץ</th><th>החבר שהצטרף</th><th>איך נרשם</th><th>המתנה</th></tr>
+{trs or '<tr><td colspan=5 class=muted>עוד אין המלצות</td></tr>'}</table></div></div>""")
+
+
 def sub_page(cfg, con, sid, msg=None, err=None):
     s = con.execute('SELECT * FROM subscribers WHERE id=?', (sid,)).fetchone()
     if not s:
@@ -545,6 +591,7 @@ def sub_page(cfg, con, sid, msg=None, err=None):
 <button name="op" value="add_credit">עדכון יתרה</button>
 <label>סוג התראות<select name="alert_mode">{options({'': 'ברירת מחדל', **store.ALERT_MODES}, s['alert_mode'] or '')}</select></label>
 <button class="btn2" name="op" value="alert_mode">שמירת סוג</button></form></div>
+{referral_card(cfg, con, sid, act)}
 <div class="card"><h3>תשלומים</h3><p class="muted">גבייה: {E(billing)}{' · הוראת קבע ' + E(s['keva_id']) if s['keva_id'] else ''}</p>
 <div class="wrap"><table><tr><th>זמן</th><th>מסלול</th><th>סכום</th><th>מקור</th><th>אישור</th><th>בתוקף עד</th></tr>{py}</table></div></div>
 <div class="card"><h3>אירועי רעש אחרונים</h3><div class="wrap"><table><tr><th>זמן</th><th>משך</th><th>עוצמה</th><th></th></tr>{nz}</table></div></div>
@@ -754,6 +801,8 @@ def handle(cfg, con, method, path, query, headers, body, day):
             return 403, 'text/plain', b'bad csrf', {}
     if not parts:
         return html_ok(list_page(cfg, con, q, day))
+    if parts == ['referrals']:
+        return html_ok(referrals_page(cfg, con))
     if parts == ['new']:
         if method == 'GET':
             return html_ok(new_page(cfg))
@@ -883,6 +932,11 @@ def handle(cfg, con, method, path, query, headers, body, day):
                 elif op == 'add_phone':
                     store.add_phone(con, sid, f.get('phone', ''), f.get('label', ''),
                                     int(cfg.get('max_extra_phones', 5)))
+                elif op == 'add_referral':
+                    referral.add(con, sid, f.get('phone', ''), 'admin')
+                elif op == 'del_referral':
+                    con.execute('DELETE FROM referrals WHERE subscriber_id=? AND granted IS NULL', (sid,))
+                    store.audit(con, 'referral_remove', {'id': sid, 'by': 'admin'})
                 elif op == 'del_phone':
                     store.remove_phone(con, sid, int(f.get('phone_id', 0)))
                 elif op == 'add_alert':

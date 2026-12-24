@@ -112,6 +112,17 @@ CREATE TABLE IF NOT EXISTS payments(
   created REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS payments_confirm ON payments(confirm);
+-- who recommended the service to a subscriber (referral.py); granted = the referrer got the gift
+CREATE TABLE IF NOT EXISTS referrals(
+  id INTEGER PRIMARY KEY,
+  subscriber_id INTEGER NOT NULL UNIQUE REFERENCES subscribers(id) ON DELETE CASCADE,
+  referrer_id INTEGER NOT NULL REFERENCES subscribers(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,
+  created REAL NOT NULL,
+  granted REAL,
+  gift TEXT,
+  notified REAL
+);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS alerts_state ON alerts(state);
 CREATE INDEX IF NOT EXISTS subs_legacy ON subscribers(legacy_id);

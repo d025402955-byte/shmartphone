@@ -2,10 +2,12 @@
 import datetime
 import time
 
+import referral
 import store
 
 ALERT_NAMES = {'noise': 'רעש', 'disconnected': 'ניתוק', 'balance': 'פיקדון נגמר', 'reconnect': 'חיוג חוזר',
-               'verify': 'אימות מספר', 'message': 'צינתוק על הודעה', 'renew_notice': 'תזכורת לפני חידוש', 'payment_notice': 'הודעה על תשלום שנכשל'}
+               'verify': 'אימות מספר', 'message': 'צינתוק על הודעה', 'renew_notice': 'תזכורת לפני חידוש', 'payment_notice': 'הודעה על תשלום שנכשל',
+               'referral_notice': 'הודעה על חודש מתנה'}
 STATE_NAMES = {'sent': 'נשלחו', 'emailed': 'נשלחו למייל','answered': 'נענו', 'heard': 'נשמעו', 'skipped': 'דולגו', 'failed': 'נכשלו',
                'unknown': 'לא ידוע', 'pending': 'ממתינות', 'sending': 'בשליחה'}
 MODE_NAMES = {'activate': 'הפעלה', 'listen': 'האזנה', 'menu': 'תפריט', 'account': 'מנוי', 'alert': 'שיחת התראה',
@@ -96,6 +98,12 @@ def build(con, now=None, day=None):
         names = {'renew_off': 'ביטלו מנוי', 'renew_on': 'החזירו חידוש', 'renew_charged': 'חודשו אוטומטית',
                  'renew_failed': 'חידוש נכשל'}
         out.append('חידוש אוטומטי: ' + ', '.join(f'{names[a]} {n}' for a, n in renewals))
+    named, gifts = con.execute('SELECT COALESCE(SUM(created>=?),0), COALESCE(SUM(granted>=?),0) FROM referrals',
+                               (since, since)).fetchone()
+    if named or gifts:
+        out.append(f'חבר מביא חבר: {named} המלצות חדשות, {gifts} מתנות ניתנו')
+    for sid, phone, n in referral.many(con, now):
+        out.append(f'שימו לב: מנוי {sid} ({phone}) קיבל מתנה על {n} חברים ב-30 הימים האחרונים')
     low = con.execute("SELECT COUNT(*) FROM subscribers WHERE plan='prepaid' AND status='active' "
                       "AND COALESCE(balance,0)<=0").fetchone()[0]
     if low:
