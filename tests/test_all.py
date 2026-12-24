@@ -15,7 +15,9 @@ import importer  # noqa: E402
 import ivr  # noqa: E402
 import nedarim  # noqa: E402
 import referral  # noqa: E402
+import renew  # noqa: E402
 import report  # noqa: E402
+import shabbat  # noqa: E402
 import store  # noqa: E402
 
 DAY = datetime.date(2026, 10, 23)
@@ -33,7 +35,8 @@ PBX = '0765674200'
 def make_cfg(db):
     return {'api_key': 'k', 'ivr_token': 'ivrtok', 'event_token': 'evtok', 'public_url': 'https://x.example',
             'secret_key': 's' * 64, 'db_path': db, 'pbx_number': PBX, 'auto_trial_days': 7, 'trial_days': 7,
-            'admin_password_hash': admin.hash_password('secretpw1', rounds=1000), 'niqqud': False}
+            'admin_password_hash': admin.hash_password('secretpw1', rounds=1000), 'niqqud': False,
+            'shabbat_quiet': False}  # the suite must pass on Shabbat too; ShabbatTests turns it on
 
 
 class Base(unittest.TestCase):
@@ -1429,6 +1432,86 @@ class ReferralTests(Base):
         self.assertEqual(post(op='del_referral')[0], 303)
         self.assertIsNone(self.con.execute('SELECT 1 FROM referrals').fetchone())
         self.assertEqual(admin.handle(self.cfg, self.con, 'GET', '/admin/referrals', '', {}, b'', DAY)[0], 200)
+
+
+class ShabbatTests(Base):
+    """November 2026: Friday the 13th, Saturday the 14th, Sunday the 15th."""
+    def setUp(self):
+        super().setUp()
+        self.cfg['shabbat_quiet'] = True
+        self.cfg['payments'] = {'monthly': 10, 'annual': 100, 'manual_keva': True, 'auto_renew': True}
+        self.charges = []
+
+    def at(self, d, h, m=0):
+        return time.mktime((2026, 11, d, h, m, 0, 0, 0, -1))
+
+    def renewals(self, expires):
+        """[(day, hour, what)] over every hour of 11-17 November."""
+        with self.con:
+            self.con.execute('DELETE FROM subscribers')
+            self.con.execute('DELETE FROM alerts')
+            sid = store.create_subscriber(self.con, main_phone='0521234567', expires=expires)
+            self.con.execute("UPDATE subscribers SET keva_id='777', keva_frozen=1, card_last='1234' WHERE id=?", (sid,))
+        out, said, charged = [], 0, []
+        for d in range(11, 18):
+            for h in range(24):
+                renew.run(self.cfg, self.db, lambda *a: charged.append(a) or {'Status': 'OK', 'TransactionId': expires},
+                          now=self.at(d, h), log=lambda *a, **k: None)
+                rows = self.con.execute("SELECT payload FROM alerts WHERE kind='renew_notice'").fetchall()
+                if len(rows) > said:
+                    said = len(rows)
+                    text = json.loads(rows[-1][0])['text']
+                    out.append((d, h, 'ראשון' if 'ביום ראשון יחודש' in text else 'מחר' if 'מחר יחודש' in text else text))
+                if charged:
+                    out.append((d, h, 'charge'))
+                    charged.clear()
+        self.assertGreater(store.find_by_phone(self.con, '0521234567')['expires'], '2026-12-01')
+        return out
+
+    def test_renewals_move_off_shabbat(self):
+        self.assertEqual(self.renewals('2026-11-13'), [(12, 10, 'מחר'), (13, 10, 'charge')])
+        self.assertEqual(self.renewals('2026-11-14'), [(12, 10, 'מחר'), (13, 10, 'charge')])
+        self.assertEqual(self.renewals('2026-11-15'), [(13, 10, 'ראשון'), (15, 10, 'charge')])
+        self.assertEqual(self.renewals('2026-11-16'), [(15, 10, 'מחר'), (16, 10, 'charge')])
+
+    def test_late_reminder_on_friday_charges_on_sunday(self):
+        with self.con:
+            sid = store.create_subscriber(self.con, main_phone='0521234567', expires='2026-11-14')
+            self.con.execute("UPDATE subscribers SET keva_id='777', keva_frozen=1, card_last='1234' WHERE id=?", (sid,))
+        for d, h, n in ((13, 11, 0), (13, 14, 0), (14, 12, 0), (14, 22, 0), (15, 10, 1)):
+            renew.run(self.cfg, self.db, lambda *a: self.charges.append(a) or {'Status': 'OK', 'TransactionId': '1'},
+                      now=self.at(d, h), log=lambda *a, **k: None)
+            self.assertEqual(len(self.charges), n, (d, h))
+        self.assertIn('ביום ראשון', self.con.execute('SELECT payload FROM alerts').fetchone()[0])
+
+    def test_hours(self):
+        for d, h, m, want in ((13, 14, 59, False), (13, 15, 0, True), (14, 12, 0, True), (14, 21, 29, True),
+                              (14, 21, 30, False), (15, 0, 0, False)):
+            self.assertEqual(shabbat.quiet(self.cfg, self.at(d, h, m)), want, (d, h, m))
+        self.assertFalse(shabbat.quiet({'shabbat_quiet': False}, self.at(14, 12)))
+
+    def test_queue_holds_notices_but_not_room_alerts(self):
+        kinds = shabbat.HELD_KINDS + ('noise', 'disconnected', 'verify', 'reconnect')
+        with self.con:
+            for k in kinds:
+                self.con.execute("INSERT INTO alerts(unique_key,kind,alert_phone,created,state) VALUES(?,?,?,?,'pending')",
+                                 (k, k, '0521234567', self.at(14, 11)))
+        sent, orig = [], shabbat.quiet
+        sender = lambda cfg, kind, phone, *a, **k: sent.append(kind) or ('sent', {})
+
+        def drain():
+            while core.process_one(self.cfg, self.db, sender, log=lambda *a, **k: None):
+                pass
+        try:
+            shabbat.quiet = lambda cfg, now=None: True
+            drain()
+            self.assertEqual(sorted(sent), ['disconnected', 'noise', 'reconnect', 'verify'])
+            self.assertNotIn('תקועות', report.build(self.con, now=self.at(14, 12))[1])
+            shabbat.quiet = lambda cfg, now=None: False
+            drain()
+        finally:
+            shabbat.quiet = orig
+        self.assertEqual(sorted(sent), sorted(kinds))
 
 
 class ReconnectTests(Base):

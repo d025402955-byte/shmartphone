@@ -6,6 +6,7 @@ import urllib.parse
 import urllib.request
 
 import niqqud
+import shabbat
 import store
 
 DEFAULT_TEXTS = {
@@ -277,8 +278,10 @@ def process_one(cfg, db_path, sender=send_alert, log=print):
     con = store.connect(db_path)
     try:
         con.execute('BEGIN IMMEDIATE')
+        held = shabbat.HELD_KINDS if shabbat.quiet(cfg) else ()  # on Shabbat these wait; room alerts go out
         row = con.execute("SELECT * FROM alerts WHERE state='pending' AND (not_before IS NULL OR not_before<=?) "
-                          "ORDER BY id LIMIT 1", (time.time(),)).fetchone()
+                          f"AND kind NOT IN ({','.join('?' * len(held))}) ORDER BY id LIMIT 1",
+                          (time.time(), *held)).fetchone()
         if not row:
             con.rollback()
             return False

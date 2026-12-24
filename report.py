@@ -3,6 +3,7 @@ import datetime
 import time
 
 import referral
+import shabbat
 import store
 
 ALERT_NAMES = {'noise': 'רעש', 'disconnected': 'ניתוק', 'balance': 'פיקדון נגמר', 'reconnect': 'חיוג חוזר',
@@ -118,8 +119,9 @@ def build(con, now=None, day=None):
                          (since,)).fetchall()
     for kind, n in failed:
         problems.append(f'{n} שיחות {ALERT_NAMES.get(kind, kind)} נכשלו')
-    stuck = con.execute("SELECT COUNT(*) FROM alerts WHERE state IN ('pending','sending') AND created<?",
-                        (now - 900,)).fetchone()[0]
+    held = shabbat.HELD_KINDS if shabbat.quiet({}, now) else ()  # waiting for the end of Shabbat is no fault
+    stuck = con.execute("SELECT COUNT(*) FROM alerts WHERE state IN ('pending','sending') AND created<? "
+                        f"AND kind NOT IN ({','.join('?' * len(held))})", (now - 900, *held)).fetchone()[0]
     if stuck:
         problems.append(f'{stuck} שיחות יוצאות תקועות יותר מרבע שעה')
     mfail = con.execute("SELECT COUNT(*) FROM messages WHERE created>=? AND state='failed'", (since,)).fetchone()[0]
