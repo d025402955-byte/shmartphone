@@ -1490,6 +1490,54 @@ class ShabbatTests(Base):
             self.assertEqual(shabbat.quiet(self.cfg, self.at(d, h, m)), want, (d, h, m))
         self.assertFalse(shabbat.quiet({'shabbat_quiet': False}, self.at(14, 12)))
 
+    def test_holiday_dates(self):
+        d = datetime.date
+        for x in (d(2023, 9, 16), d(2024, 10, 3), d(2025, 9, 23), d(2026, 9, 12), d(2027, 10, 2), d(2028, 9, 21),
+                  d(2029, 9, 10)):
+            self.assertEqual(shabbat.rosh_hashana(x.year), x)
+        self.assertEqual(sorted(shabbat.holidays(2027)), [
+            d(2027, 4, 22), d(2027, 4, 28), d(2027, 6, 11),  # Pesach, its seventh day, Shavuot
+            d(2027, 10, 2), d(2027, 10, 3), d(2027, 10, 11), d(2027, 10, 16), d(2027, 10, 23)])
+        self.assertEqual([x for x in shabbat.holidays(2024) if x.month < 9 and x.month > 4], [d(2024, 6, 12)])
+        for y in range(2026, 2100):  # the calendar's own rules, every year
+            self.assertNotIn(shabbat.rosh_hashana(y).weekday(), (6, 2, 4))
+            self.assertIn((shabbat.rosh_hashana(y + 1) - shabbat.rosh_hashana(y)).days, (353, 354, 355, 383, 384, 385))
+
+    def test_holiday_hours(self):
+        at = lambda *a: time.mktime((*a, 0, 0, 0, -1))
+        for when, want in (((2027, 4, 21, 14, 0), False), ((2027, 4, 21, 15, 0), True), ((2027, 4, 22, 21, 0), True),
+                           ((2027, 4, 22, 22, 0), False), ((2027, 4, 25, 12, 0), False),  # an intermediate day
+                           ((2027, 10, 2, 22, 0), True),  # Saturday night into the second day of Rosh Hashana
+                           ((2027, 10, 3, 22, 0), False), ((2027, 6, 12, 22, 0), False), ((2027, 6, 11, 22, 0), True)):
+            self.assertEqual(shabbat.quiet(self.cfg, at(*when)), want, when)
+        self.assertFalse(referral.calling_hours(at(2027, 4, 22, 12, 0)))
+        self.assertTrue(referral.calling_hours(at(2027, 4, 25, 12, 0)))
+
+    def test_renewals_around_three_days_of_rest(self):
+        # Rosh Hashana 2028: Thursday 21 and Friday 22 September, then Shabbat
+        def events(expires):
+            with self.con:
+                self.con.execute('DELETE FROM subscribers')
+                self.con.execute('DELETE FROM alerts')
+                sid = store.create_subscriber(self.con, main_phone='0521234567', expires=expires)
+                self.con.execute("UPDATE subscribers SET keva_id='777', keva_frozen=1, card_last='1234' WHERE id=?", (sid,))
+            charged, out = [], []
+            for d in range(17, 28):
+                n = self.con.execute('SELECT COUNT(*) FROM alerts').fetchone()[0]
+                for h in range(24):
+                    renew.run(self.cfg, self.db,
+                              lambda *a: charged.append(d) or {'Status': 'OK', 'TransactionId': expires},
+                              now=time.mktime((2028, 9, d, h, 0, 0, 0, 0, -1)), log=lambda *a, **k: None)
+                rows = self.con.execute('SELECT payload FROM alerts').fetchall()
+                if len(rows) > n:
+                    out.append((d, json.loads(rows[-1][0])['text'].split('. ')[1].split(' יחודש')[0]))
+            return out, charged
+        self.assertEqual(events('2028-09-20'), ([(19, 'מחר')], [20]))
+        for e in ('2028-09-21', '2028-09-22', '2028-09-23'):
+            self.assertEqual(events(e), ([(19, 'מחר')], [20]))
+        self.assertEqual(events('2028-09-24'), ([(20, 'ביום ראשון')], [24]))
+        self.assertEqual(events('2028-09-25'), ([(24, 'מחר')], [25]))
+
     def test_queue_holds_notices_but_not_room_alerts(self):
         kinds = shabbat.HELD_KINDS + ('noise', 'disconnected', 'verify', 'reconnect')
         with self.con:

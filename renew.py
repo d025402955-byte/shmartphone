@@ -3,7 +3,7 @@
 Nedarim Plus can only repeat a standing order monthly, and charges on its own date, so the order is kept frozen
 and the server charges it itself (TashlumBodedNew), monthly or yearly, on the subscriber's paid-until date. The day
 before, the subscriber gets a reminder call saying how much will be charged and how to cancel the renewal.
-Nothing happens on Shabbat (shabbat.py): Saturday's renewals are charged on Friday, Sunday's are reminded on Friday.
+Nothing happens on Shabbat and holidays (shabbat.py): their renewals are charged, and the next day's are reminded, before.
 """
 import datetime
 import json
@@ -20,13 +20,16 @@ PRICE_NOTE = 'שימו לב: מחיר המנוי עודכן, מ-{old} שקלים
 LATE_DAYS = 3  # a renewal missed by more than this (e.g. the server was down) is not charged: the subscriber pays
 
 
-def _due(con, day):
+def _due(cfg, con, day):
     """Subscribers whose renewal is on: a paid plan, a frozen standing order with a known card, not cancelled."""
+    first = day
+    for _ in range(LATE_DAYS):  # Shabbat and holidays do not count as being late
+        first = shabbat.work_day(cfg, first - datetime.timedelta(days=1), -1)
     return con.execute("SELECT * FROM subscribers WHERE status='active' AND plan IN ('monthly','annual') "
                        "AND keva_id IS NOT NULL AND keva_frozen>0 AND card_last IS NOT NULL AND renew_off IS NULL "
                        "AND expires IS NOT NULL AND expires>=? AND expires<=?",
-                       ((day - datetime.timedelta(days=LATE_DAYS)).isoformat(),
-                        (day + datetime.timedelta(days=3)).isoformat())).fetchall()
+                       (first.isoformat(),
+                        (day + datetime.timedelta(days=5)).isoformat())).fetchall()
 
 
 def amount_for(cfg, sub):
@@ -57,13 +60,12 @@ def run(cfg, db_path, charge=nedarim.charge_keva, now=None, log=print):
     p = cfg.get('payments') or {}
     if not int(p.get('renew_hour', 10)) <= time.localtime(now).tm_hour < int(p.get('renew_end_hour', 20)):
         return  # reminders and charges only in daytime
-    if shabbat.on(cfg) and (day.weekday() == 5 or shabbat.quiet(cfg, now)):
-        return  # all of Saturday: its evening is too late to call
-    # a reminder on Friday is for Sunday, the next day that charges
-    when = 'ביום ראשון' if shabbat.on(cfg) and day.weekday() == 4 else 'מחר'
+    if shabbat.on(cfg) and (shabbat.rest_day(day) or shabbat.quiet(cfg, now)):
+        return  # the whole day: its evening is too late to call
+    when = shabbat.next_charge_words(cfg, day)
     con = store.connect(db_path)
     try:
-        for sub in _due(con, day):
+        for sub in _due(cfg, con, day):
             if day < shabbat.reminder_day(cfg, sub['expires']):
                 continue
             key = f"renew:{sub['id']}:{sub['expires']}"

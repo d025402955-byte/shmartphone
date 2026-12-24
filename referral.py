@@ -8,6 +8,7 @@ import datetime
 import json
 import time
 
+import shabbat
 import store
 
 MANY = 5  # more friends than this in 30 days is pointed out to the owner
@@ -74,9 +75,10 @@ def give(cfg, con, ref, day):
 
 
 def calling_hours(now):
-    """Gift calls go out 10:00-20:00, and not from Friday noon until Sunday."""
-    t = time.localtime(now)
-    return 10 <= t.tm_hour < 20 and t.tm_wday != 5 and not (t.tm_wday == 4 and t.tm_hour >= 12)
+    """Gift calls go out 10:00-20:00, and not from noon before Shabbat or a holiday until the day after."""
+    t = datetime.datetime.fromtimestamp(now)
+    return 10 <= t.hour < 20 and not shabbat.rest_day(t.date()) and \
+        not (t.hour >= 12 and shabbat.rest_day(t.date() + shabbat.DAY))
 
 
 def run(cfg, db_path, now=None, log=print):
